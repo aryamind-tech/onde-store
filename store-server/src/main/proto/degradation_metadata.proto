@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+// Onde — Degradation Metadata
+//
+// Stored in the cf_degradation column family of CasStore, keyed by the raw
+// 32-byte SHA-256 of the affected event. One entry per event written
+// during a DEGRADED window (T5 §10.3, T6 §11.1).
+//
+// degradation_window_id groups every event written between a primary
+// entering DEGRADED state and either recovering (→ REGIONAL) or expiring
+// the grace period (→ WRITE_BLOCKED). Window ids are operational metadata
+// only — they are NOT folded into the canonical hash preimage. Per the
+// prompt: "Add degradation_window_id field to OndeEvent payload metadata
+// (not to the hash preimage — this is operational metadata)".
+//
+// restored_at is 0 while the event is still pending recovery. Once the
+// backup acks the replayed event, restored_at is set to the wall-clock
+// millis at recovery; the durability of the event in client-visible
+// query/witness output is then promoted from DEGRADED to REGIONAL.
+
+package io.onde.store.cas;
+
+option java_package = "io.onde.store.cas.proto";
+option java_multiple_files = true;
+option java_outer_classname = "DegradationMetadataProto";
+
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. This message is
+// embedded in .owp witness files (week 5) for any event whose durability
+// dropped below REGIONAL during its lifetime; a field-number change breaks
+// every previously-produced witness. See docs/proto-evolution.md.
+message DegradationMetadata {
+    string degradation_window_id = 1;
+    int64  degraded_at           = 2;  // millis since epoch — when the event was written
+    int64  restored_at           = 3;  // millis since epoch — when backup acked replay (0 if pending)
+
+    // Reserved range for explicit future use; see OndeEventProto for rationale.
+    reserved 100 to 127;
+}

@@ -1,0 +1,624 @@
+/*
+ * Copyright (c) 2026 The Onde Authors.
+ * Licensed under the Business Source License 1.1.
+ */
+package io.onde.store;
+
+import io.grpc.Server;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.onde.protocol.event.EventHash;
+import io.onde.protocol.time.HybridLogicalClock;
+import io.onde.store.coordination.ActiveSetManager;
+import io.onde.store.coordination.ActiveSetMembershipCheck;
+import io.onde.store.coordination.CoordinationStore;
+import io.onde.store.coordination.PrimarySelfCheck;
+import io.onde.store.health.DiskSpaceGuard;
+import io.onde.store.health.NodeHealthState;
+import io.onde.store.migration.MigrationRegistry;
+import io.onde.store.migration.OndeMigrationServiceImpl;
+import io.onde.store.producer.ProducerContext;
+import io.onde.store.read.PullHandler;
+import io.onde.store.read.ReadCache;
+import io.onde.store.replication.GracePeriodManager;
+import io.onde.store.replication.MultiBackupReplicationManager;
+import io.onde.store.replication.ReplicationStreamClient;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+/**
+ * gRPC node server. Owns one {@link ProducerContext} (single-shard for now), exposes the {@link
+ * OndeNodeServiceImpl} on {@link #port()}, and runs every request handler on a virtual thread (Java
+ * 21 {@code Executors.newVirtualThreadPerTaskExecutor}).
+ *
+ * <h2>Lifecycle</h2>
+ *
+ * <ol>
+ *   <li>{@link #start(OndeNodeServerConfig)} — opens the producer, builds the Netty gRPC server,
+ *       binds to the configured port (0 = auto), starts accepting requests.
+ *   <li>{@link #shutdownGracefully(Duration)} (or {@link #close()}) — refuses new requests, waits
+ *       up to {@code timeout} for in-flight handlers to finish, flushes the producer and CAS WAL,
+ *       releases native resources.
+ * </ol>
+ *
+ * <h2>TLS</h2>
+ *
+ * <p>If {@link OndeNodeServerConfig#tlsEnabled()} is {@code true} this constructor refuses to start
+ * until mTLS wiring lands in a later prompt. Plaintext is dev-only; production configs should set
+ * the flag to {@code true} so the absence of certificates is loud rather than silent.
+ */
+public final class OndeNodeServer implements AutoCloseable {
+
+    /** Default graceful-shutdown timeout. Matches the prompt's 5-second SLO. */
+    public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
+
+    /** Maximum events scanned by the startup metadata-coverage audit (prompt 02.08b). */
+    public static final int STARTUP_AUDIT_MAX_EVENTS = 1000;
+
+    private final OndeNodeServerConfig config;
+    private final ProducerContext producer;
+    private final HybridLogicalClock clock;
+    private final GracePeriodManager gracePeriod;
+    private final MultiBackupReplicationManager multiBackup;
+    private final ReadCache readCache;
+    private final NodeHealthState nodeHealth;
+    private final DiskSpaceGuard diskSpaceGuard;
+    private final ScheduledExecutorService healthScheduler;
+    private final MeterRegistry meterRegistry;
+
+    /**
+     * Most recent count from the startup metadata-coverage audit (prompt 02.08b). Bound to the
+     * {@code onde.metadata.active_set.gap_count} gauge so operators see the count without grepping
+     * logs.
+     */
+    private volatile int activeSetMetadataGapCount;
+
+    private final ExecutorService handlerExecutor;
+    private final Server grpcServer;
+    private volatile boolean closed;
+
+    private OndeNodeServer(
+            OndeNodeServerConfig config,
+            ProducerContext producer,
+            HybridLogicalClock clock,
+            GracePeriodManager gracePeriod,
+            MultiBackupReplicationManager multiBackup,
+            ReadCache readCache,
+            NodeHealthState nodeHealth,
+            DiskSpaceGuard diskSpaceGuard,
+            ScheduledExecutorService healthScheduler,
+            MeterRegistry meterRegistry,
+            int activeSetMetadataGapCount,
+            ExecutorService handlerExecutor,
+            Server grpcServer) {
+        this.config = config;
+        this.producer = producer;
+        this.clock = clock;
+        this.gracePeriod = gracePeriod;
+        this.multiBackup = multiBackup;
+        this.readCache = readCache;
+        this.nodeHealth = nodeHealth;
+        this.diskSpaceGuard = diskSpaceGuard;
+        this.healthScheduler = healthScheduler;
+        this.meterRegistry = meterRegistry;
+        this.activeSetMetadataGapCount = activeSetMetadataGapCount;
+        this.handlerExecutor = handlerExecutor;
+        this.grpcServer = grpcServer;
+    }
+
+    /**
+     * Build, start, and return a running node server. The returned instance is responsible for the
+     * {@link ProducerContext} it opened — closing the server closes the producer.
+     */
+    public static OndeNodeServer start(OndeNodeServerConfig config) throws IOException {
+        return start(config, null, null, null, null);
+    }
+
+    /**
+     * Start a primary with a simple SYNC replication client (no DEGRADED handling). Pass {@code
+     * null} for single-node deployments. For full T6 §11.1 grace-period semantics, use {@link
+     * #startWithGracePeriod(OndeNodeServerConfig, Function)} instead.
+     */
+    public static OndeNodeServer start(
+            OndeNodeServerConfig config, ReplicationStreamClient replication) throws IOException {
+        return start(config, replication, null, null, null);
+    }
+
+    /**
+     * Start a primary backed by the full {@link GracePeriodManager} state machine. The factory is
+     * invoked once with the just-opened {@link ProducerContext} so the manager can grab the
+     * producer's CasStore (needed for cf_degradation writes) without RocksDB lock contention. The
+     * manager is owned by the returned server — closing the server closes it.
+     */
+    public static OndeNodeServer startWithGracePeriod(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, GracePeriodManager> managerFactory)
+            throws IOException {
+        return start(
+                config, null, Objects.requireNonNull(managerFactory, "managerFactory"), null, null);
+    }
+
+    /**
+     * Start a primary with the etcd-backed fencing-token self-check (T6 §10.2). Refuses writes when
+     * etcd shows a generation newer than {@code selfCheck.expectedGeneration}.
+     */
+    public static OndeNodeServer startWithSelfCheck(
+            OndeNodeServerConfig config,
+            ReplicationStreamClient replication,
+            PrimarySelfCheck selfCheck)
+            throws IOException {
+        return start(config, replication, null, null, selfCheck);
+    }
+
+    /**
+     * Start a primary backed by a {@link MultiBackupReplicationManager} — the prompt-02.07
+     * three-active-node wiring. The factory is invoked once with the just-opened {@link
+     * ProducerContext} so the manager can grab the producer's {@link io.onde.store.cas.CasStore}
+     * for per-backup degradation tracking. The MBRM is owned by the returned server (closed on
+     * shutdown).
+     */
+    public static OndeNodeServer startWithMultiBackup(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, MultiBackupReplicationManager> managerFactory)
+            throws IOException {
+        return startWithMultiBackup(config, managerFactory, null);
+    }
+
+    /**
+     * Variant of {@link #startWithMultiBackup(OndeNodeServerConfig, Function)} that also wires the
+     * etcd fencing-token self-check.
+     */
+    public static OndeNodeServer startWithMultiBackup(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, MultiBackupReplicationManager> managerFactory,
+            PrimarySelfCheck selfCheck)
+            throws IOException {
+        return start(
+                config,
+                null,
+                null,
+                Objects.requireNonNull(managerFactory, "managerFactory"),
+                selfCheck);
+    }
+
+    private static OndeNodeServer start(
+            OndeNodeServerConfig config,
+            ReplicationStreamClient replication,
+            Function<ProducerContext, GracePeriodManager> gpmFactory,
+            Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
+            PrimarySelfCheck selfCheck)
+            throws IOException {
+        return start(config, replication, gpmFactory, mbrmFactory, selfCheck, null, null);
+    }
+
+    /**
+     * Variant accepting an {@link ActiveSetManager} so an {@link ActiveSetMembershipCheck} can be
+     * wired into the per-append path (prompt 02.08, Gap 1). The membership check is skipped if
+     * {@code activeSetManager} is {@code null}.
+     */
+    public static OndeNodeServer startWithActiveSet(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, MultiBackupReplicationManager> managerFactory,
+            ActiveSetManager activeSetManager)
+            throws IOException {
+        return start(
+                config,
+                null,
+                null,
+                Objects.requireNonNull(managerFactory, "managerFactory"),
+                null,
+                Objects.requireNonNull(activeSetManager, "activeSetManager"),
+                null);
+    }
+
+    /**
+     * Migration-enabled variant (T15, prompt 04.05). Wires both halves of the migration protocol —
+     * the source-side {@code Migrate} handler and the target-side {@code Transfer} handler — onto
+     * the same gRPC server, plus the {@link MigrationRegistry} that the append path consults to
+     * bounce writes during FREEZING. Pass {@code coord} so the orchestrator can take the etcd lock
+     * + run the CAS that promotes the target.
+     */
+    public static OndeNodeServer startWithMigration(
+            OndeNodeServerConfig config, CoordinationStore coord) throws IOException {
+        return start(
+                config,
+                /* replication */ null,
+                /* gpmFactory */ null,
+                /* mbrmFactory */ null,
+                /* selfCheck */ null,
+                /* activeSetManager */ null,
+                Objects.requireNonNull(coord, "coord"));
+    }
+
+    private static OndeNodeServer start(
+            OndeNodeServerConfig config,
+            ReplicationStreamClient replication,
+            Function<ProducerContext, GracePeriodManager> gpmFactory,
+            Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
+            PrimarySelfCheck selfCheck,
+            ActiveSetManager activeSetManager,
+            CoordinationStore migrationCoord)
+            throws IOException {
+        Objects.requireNonNull(config, "config");
+        if (config.tlsEnabled()) {
+            throw new IllegalStateException(
+                    "TLS support is not yet wired up — set tlsEnabled=false for dev or wait"
+                            + " for the mTLS prompt");
+        }
+
+        // Operational guards (prompt 02.08) — created BEFORE the producer so the corruption
+        // listener is wired through to every OndeSegment as it opens.
+        NodeHealthState nodeHealth = new NodeHealthState();
+        ProducerContext producer =
+                ProducerContext.open(
+                        config.dataDir(),
+                        config.producerId(),
+                        config.shardId(),
+                        config.segmentSize(),
+                        config.keyPair(),
+                        ProducerContext.DEFAULT_FSYNC_MODE,
+                        ProducerContext.DEFAULT_BATCH_SIZE,
+                        nodeHealth.asCorruptionListener());
+
+        HybridLogicalClock clock = new HybridLogicalClock();
+        GracePeriodManager gracePeriod = null;
+        if (gpmFactory != null) {
+            try {
+                gracePeriod = gpmFactory.apply(producer);
+            } catch (RuntimeException e) {
+                try {
+                    producer.close();
+                } catch (IOException closeFail) {
+                    e.addSuppressed(closeFail);
+                }
+                throw e;
+            }
+        }
+        MultiBackupReplicationManager multiBackup = null;
+        if (mbrmFactory != null) {
+            try {
+                multiBackup = mbrmFactory.apply(producer);
+            } catch (RuntimeException e) {
+                if (gracePeriod != null) {
+                    try {
+                        gracePeriod.close();
+                    } catch (RuntimeException ignored) {
+                        // best-effort during a failure-cleanup path
+                    }
+                }
+                try {
+                    producer.close();
+                } catch (IOException closeFail) {
+                    e.addSuppressed(closeFail);
+                }
+                throw e;
+            }
+        }
+        // Per-node read cache for closed segments — T19. Default 2 GiB. Open segments are
+        // never cached; PullHandler reads them from the live mmap each time.
+        ReadCache readCache =
+                ReadCache.create(
+                        producer.segments(), producer.cas(), config.producerId(), config.shardId());
+        PullHandler pullHandler = new PullHandler(producer, readCache);
+
+        // Startup audit (prompt 02.08b): walk up to STARTUP_AUDIT_MAX_EVENTS events and count
+        // those without active-set metadata. Bounded scan so multi-million-event chains don't
+        // make startup slow. The metric is the operator-visible signal; the warn log surfaces
+        // the first missing hash for triage.
+        MeterRegistry meterRegistry = new SimpleMeterRegistry();
+        BackupNodeServer.registerHlcMetrics(meterRegistry, clock, config.nodeId());
+        int initialGapCount =
+                producer.findEventsMissingActiveSetMetadata(
+                                EventHash.GENESIS, STARTUP_AUDIT_MAX_EVENTS)
+                        .size();
+
+        // Disk-space guard (prompt 02.08, T3). Always-on operational guard. Polling cadence
+        // 30s; the guard's enforceWritable() consults the cached status and never blocks the
+        // hot path on a filesystem probe.
+        ScheduledExecutorService healthScheduler =
+                Executors.newSingleThreadScheduledExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "onde-health-" + config.nodeId());
+                            t.setDaemon(true);
+                            return t;
+                        });
+        DiskSpaceGuard diskSpaceGuard =
+                DiskSpaceGuard.create(
+                                config.dataDir(),
+                                DiskSpaceGuard.DEFAULT_CHECK_INTERVAL,
+                                healthScheduler)
+                        .start();
+
+        // Active-set membership check (prompt 02.08, Gap 1) — wired only when an
+        // ActiveSetManager has been provided. Otherwise membership is irrelevant for this
+        // node (legacy two-node deployments, single-node tests).
+        ActiveSetMembershipCheck membershipCheck =
+                activeSetManager == null
+                        ? null
+                        : ActiveSetMembershipCheck.create(activeSetManager, config.nodeId());
+
+        // Migration wiring (T15, prompt 04.05). When a CoordinationStore is provided the per-node
+        // MigrationRegistry is created so the append path can consult its freeze flag, and the
+        // OndeMigrationService is registered alongside the OndeNodeService on the same gRPC server.
+        MigrationRegistry migrationRegistry =
+                migrationCoord == null ? null : new MigrationRegistry();
+        OndeNodeServiceImpl service =
+                new OndeNodeServiceImpl(
+                        producer,
+                        clock,
+                        replication,
+                        gracePeriod,
+                        multiBackup,
+                        selfCheck,
+                        membershipCheck,
+                        diskSpaceGuard,
+                        nodeHealth,
+                        migrationRegistry == null ? null : migrationRegistry.freeze(),
+                        OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT,
+                        pullHandler);
+
+        // One virtual thread per request — scales to thousands of concurrent calls without a
+        // platform-thread cap. Blocking inside a handler (e.g. on the producer write lock or
+        // on disk fsync) merely unmounts the VT; it never starves the carrier pool.
+        ExecutorService handlerExecutor = Executors.newVirtualThreadPerTaskExecutor();
+
+        OndeMigrationServiceImpl migrationService = null;
+        if (migrationCoord != null) {
+            java.nio.file.Path stagingRoot = config.dataDir().resolve("migration-staging");
+            java.nio.file.Files.createDirectories(stagingRoot);
+            migrationService =
+                    new OndeMigrationServiceImpl(
+                            migrationCoord,
+                            service,
+                            producer,
+                            migrationRegistry,
+                            config.nodeId(),
+                            config.shardId(),
+                            stagingRoot);
+        }
+
+        Server grpcServer;
+        try {
+            NettyServerBuilder serverBuilder =
+                    NettyServerBuilder.forPort(config.port())
+                            .addService(service)
+                            .executor(handlerExecutor);
+            if (migrationService != null) {
+                serverBuilder.addService(migrationService);
+            }
+            grpcServer = serverBuilder.build().start();
+        } catch (IOException | RuntimeException e) {
+            handlerExecutor.shutdownNow();
+            try {
+                diskSpaceGuard.close();
+            } catch (RuntimeException closeFail) {
+                e.addSuppressed(closeFail);
+            }
+            healthScheduler.shutdownNow();
+            if (multiBackup != null) {
+                try {
+                    multiBackup.close();
+                } catch (RuntimeException closeFail) {
+                    e.addSuppressed(closeFail);
+                }
+            }
+            if (gracePeriod != null) {
+                try {
+                    gracePeriod.close();
+                } catch (RuntimeException closeFail) {
+                    e.addSuppressed(closeFail);
+                }
+            }
+            try {
+                producer.close();
+            } catch (IOException closeFail) {
+                e.addSuppressed(closeFail);
+            }
+            throw e;
+        }
+        OndeNodeServer server =
+                new OndeNodeServer(
+                        config,
+                        producer,
+                        clock,
+                        gracePeriod,
+                        multiBackup,
+                        readCache,
+                        nodeHealth,
+                        diskSpaceGuard,
+                        healthScheduler,
+                        meterRegistry,
+                        initialGapCount,
+                        handlerExecutor,
+                        grpcServer);
+        // Register the startup-audit gauge AFTER server construction so the gauge reads the
+        // server's volatile field (rather than capturing a constant). If the audit later
+        // becomes periodic this same field can be refreshed.
+        Gauge.builder(
+                        "onde.metadata.active_set.gap_count",
+                        server,
+                        s -> (double) s.activeSetMetadataGapCount)
+                .description(
+                        "Events scanned at startup that lack active-set metadata. Non-zero"
+                                + " indicates a provenance gap — verifier will flag those events.")
+                .tag("node_id", config.nodeId())
+                .register(meterRegistry);
+        if (initialGapCount > 0) {
+            System.err.printf(
+                    "[startup-audit] %d of last %d events have no active-set metadata. These"
+                            + " events are durable but their provenance cannot be reconstructed"
+                            + " for proof generation.%n",
+                    initialGapCount, STARTUP_AUDIT_MAX_EVENTS);
+        }
+        return server;
+    }
+
+    /** The multi-backup replication manager wired into this server, or {@code null}. */
+    public MultiBackupReplicationManager multiBackup() {
+        return multiBackup;
+    }
+
+    /** The grace-period manager wired into this server, or {@code null}. */
+    public GracePeriodManager gracePeriod() {
+        return gracePeriod;
+    }
+
+    /** The read cache backing this server's pull handler. */
+    public ReadCache readCache() {
+        return readCache;
+    }
+
+    /** Node-health state — exposed so callers can wire metrics or react to demotion. */
+    public NodeHealthState nodeHealth() {
+        return nodeHealth;
+    }
+
+    /** Disk-space guard polling the data directory. */
+    public DiskSpaceGuard diskSpaceGuard() {
+        return diskSpaceGuard;
+    }
+
+    /**
+     * Server-owned MeterRegistry — exposes the startup-audit gauge and disk-guard gauges to tests
+     * and operators. Created with a fresh {@link SimpleMeterRegistry} per server.
+     */
+    public MeterRegistry meterRegistry() {
+        return meterRegistry;
+    }
+
+    /** Most recent startup-audit gap count. */
+    public int activeSetMetadataGapCount() {
+        return activeSetMetadataGapCount;
+    }
+
+    /** Bound port, useful when {@code port=0} was passed (auto-assign during tests). */
+    public int port() {
+        return grpcServer.getPort();
+    }
+
+    public OndeNodeServerConfig config() {
+        return config;
+    }
+
+    public ProducerContext producer() {
+        return producer;
+    }
+
+    public HybridLogicalClock clock() {
+        return clock;
+    }
+
+    /** Block the caller until the server stops accepting requests. */
+    public void awaitTermination() throws InterruptedException {
+        grpcServer.awaitTermination();
+    }
+
+    /**
+     * Stop accepting new requests, drain in-flight handlers (up to {@code timeout}), then flush +
+     * close the producer and release the handler executor. After this returns the server cannot be
+     * restarted — open a fresh instance instead.
+     */
+    public synchronized void shutdownGracefully(Duration timeout)
+            throws InterruptedException, IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        Objects.requireNonNull(timeout, "timeout");
+
+        IOException firstFailure = null;
+
+        // Refuse new requests and let in-flight handlers finish.
+        grpcServer.shutdown();
+        boolean drained = grpcServer.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        if (!drained) {
+            grpcServer.shutdownNow();
+            grpcServer.awaitTermination(1, TimeUnit.SECONDS);
+        }
+
+        // Stop the handler executor. Virtual threads exit when their task ends — shutdown()
+        // waits for in-flight tasks; the gRPC server above already stopped feeding new ones.
+        handlerExecutor.shutdown();
+        if (!handlerExecutor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            handlerExecutor.shutdownNow();
+        }
+
+        // Stop the disk-space guard's polling — its scheduler is owned by us.
+        if (diskSpaceGuard != null) {
+            try {
+                diskSpaceGuard.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("DiskSpaceGuard close failed", e);
+                }
+            }
+        }
+        if (healthScheduler != null) {
+            healthScheduler.shutdownNow();
+        }
+
+        // Stop the multi-backup manager (if wired) BEFORE the producer — same rationale as
+        // the single-backup grace period manager: in-flight per-backup recovery should see a
+        // stable producer state.
+        if (multiBackup != null) {
+            try {
+                multiBackup.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("MultiBackupReplicationManager close failed", e);
+                }
+            }
+        }
+        // Stop the grace-period manager BEFORE closing the producer, so any in-flight
+        // recovery sees a stable producer state.
+        if (gracePeriod != null) {
+            try {
+                gracePeriod.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("GracePeriodManager close failed", e);
+                }
+            }
+        }
+        // Drop the read cache BEFORE the producer — its loader holds the SegmentManager.
+        if (readCache != null) {
+            try {
+                readCache.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("ReadCache close failed", e);
+                }
+            }
+        }
+        // Flush + close the producer last so any work the handlers committed is durable
+        // before we let the JVM exit.
+        try {
+            producer.close();
+        } catch (IOException e) {
+            if (firstFailure == null) {
+                firstFailure = e;
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        try {
+            shutdownGracefully(DEFAULT_SHUTDOWN_TIMEOUT);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted while shutting down", e);
+        }
+    }
+}

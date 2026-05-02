@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+// Onde — Producer Migration Protocol (T15, prompt 04.05).
+//
+// Wire contract for the fenced-handover migration protocol. The CLI (onde-cli)
+// kicks off a migration by calling Migrate on the source node; the source then
+// drives the rest of the protocol — freeze, transfer, verify, commit — by
+// calling Transfer on the target node and CAS-promoting the primary record in
+// etcd.
+//
+// State machine (see MigrationStateMachine):
+//   IDLE → FREEZING → TRANSFERRING → VERIFYING → COMMITTING → COMPLETE
+//                                                          \→ FAILED (rollback)
+//
+// Concurrent migrations for the same producer are prevented by an etcd lock at
+// /onde/migrations/{producerId} acquired by the source before it transitions
+// out of IDLE. Lock release happens on COMPLETE or FAILED.
+
+package io.onde.proto.migration;
+
+option java_package = "io.onde.proto.migration";
+option java_multiple_files = true;
+option java_outer_classname = "MigrationProto";
+
+service OndeMigrationService {
+    // Source-side endpoint. Operator (CLI) calls this on the SOURCE node to
+    // initiate migration. Returns a stream of MigrationProgress events so the
+    // caller can render the state machine in real time. Stream completes when
+    // the source reaches COMPLETE or FAILED.
+    rpc Migrate(MigrationRequest) returns (stream MigrationProgress);
+
+    // Target-side endpoint. The SOURCE node calls this on the TARGET node to
+    // stream segment bytes + chain metadata. The bidi stream ends when the
+    // source sends TransferEnd and the target has either successfully verified
+    // and CAS-committed (TransferResult.SUCCESS) or rejected the migration
+    // (TransferResult with a non-SUCCESS outcome).
+    rpc Transfer(stream TransferRequest) returns (TransferResult);
+}
+
+// -----------------------------------------------------------------------------
+// Migrate (CLI → source)
+// -----------------------------------------------------------------------------
+
+message MigrationRequest {
+    string producer_id      = 1;
+    string source_node_id   = 2;
+    string target_node_id   = 3;
+    string target_endpoint  = 4;  // "host:port" reachable from the source
+    int64  timeout_seconds  = 5;  // 0 = use server default (5 minutes)
+}
+
+message MigrationProgress {
+    State  state              = 1;
+    string detail             = 2;
+    int64  events_transferred = 3;
+    int64  generation_after   = 4;  // populated on COMPLETE; otherwise 0
+
+    // Mirrors io.onde.store.migration.MigrationState. PROGRESS_ prefix avoids
+    // colliding with proto-internal reserved names like UNSPECIFIED.
+    enum State {
+        STATE_UNSPECIFIED = 0;
+        STATE_IDLE        = 1;
+        STATE_FREEZING    = 2;
+        STATE_TRANSFERRING = 3;
+        STATE_VERIFYING   = 4;
+        STATE_COMMITTING  = 5;
+        STATE_COMPLETE    = 6;
+        STATE_FAILED      = 7;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Transfer (source → target, client-streaming)
+// -----------------------------------------------------------------------------
+
+message TransferRequest {
+    oneof payload {
+        TransferHeader header = 1;
+        SegmentChunk   chunk  = 2;
+        TransferEnd    end    = 3;
+    }
+}
+
+// First message on the stream. Tells the target which producer to provision
+// for, the source's current generation (so the target knows what the next CAS
+// generation must be), and the source's chain head — used by the target to
+// validate that the transferred segments lead exactly to that head.
+message TransferHeader {
+    string producer_id       = 1;
+    int32  shard_id          = 2;
+    string source_node_id    = 3;
+    int64  source_generation = 4;
+    bytes  expected_head     = 5;  // 32 bytes — chain head as of FREEZING
+}
+
+// One bounded chunk of one segment file. {@code last_chunk == true} closes the
+// segment; subsequent chunks belong to a new segment (the source streams files
+// in chain order). Using a bounded chunk size keeps gRPC frame size in check
+// while letting large segments stream incrementally.
+message SegmentChunk {
+    string segment_filename = 1;  // e.g. "payments-0-00001.ondelog"
+    int32  chunk_index      = 2;  // 0-based within this segment
+    bytes  data             = 3;  // raw segment bytes
+    bool   last_chunk       = 4;  // true on the final chunk for this filename
+}
+
+// Last message on the stream. Confirms the source has finished sending and
+// commits the source to verifying any returned outcome.
+message TransferEnd {
+    int64 events_transferred = 1;  // expected count for cross-check
+}
+
+// Returned by the target when the bidi stream finishes. Outcome and
+// new_generation drive the source's next state-machine transition.
+message TransferResult {
+    Outcome outcome         = 1;
+    string  detail          = 2;
+    int64   new_generation  = 3;  // populated only on SUCCESS
+
+    enum Outcome {
+        OUTCOME_UNSPECIFIED  = 0;
+        OUTCOME_SUCCESS      = 1;
+        OUTCOME_HASH_MISMATCH = 2;  // received chain doesn't end at expected_head
+        OUTCOME_CHAIN_BROKEN = 3;   // ChainVerifier rejected the received segments
+        OUTCOME_CAS_FAILED   = 4;   // etcd CAS lost — primary already advanced
+        OUTCOME_INTERNAL_ERROR = 5;
+    }
+}

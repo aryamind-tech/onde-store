@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+// Onde — per-event Active Set Metadata (prompt 02.07b, invariant I-AS-4).
+//
+// Stored in CasStore's cf_active_set_meta column family, keyed by the raw
+// 32-byte SHA-256 of the event hash. Records the cluster's active set at
+// the moment the event was acked — a verifier reading the .owp proof
+// (week 5) can therefore tell exactly how many disks held the event when
+// it reached REGIONAL durability and which nodes those were.
+//
+// This is OPERATIONAL METADATA — it is intentionally NOT folded into the
+// canonical hash preimage (HashComputer). Folding it in would couple event
+// identity to cluster topology and make replay across reconfigurations
+// impossible.
+
+package io.onde.store.cas;
+
+option java_package = "io.onde.store.cas.proto";
+option java_multiple_files = true;
+option java_outer_classname = "ActiveSetMetadataProto";
+
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. This message is
+// embedded per-event in .owp witness files (week 5, invariant I-AS-4) so a
+// field-number change breaks every previously-produced witness. See
+// docs/proto-evolution.md.
+message ActiveSetMetadata {
+    int64           active_set_generation = 1;  // matches ActiveSetRecord.generation
+    string          primary_node_id       = 2;
+    repeated string backup_node_ids       = 3;
+    uint32          min_replicas          = 4;
+
+    // Reserved range for explicit future use; see OndeEventProto for rationale.
+    reserved 100 to 127;
+}

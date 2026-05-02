@@ -1,0 +1,165 @@
+syntax = "proto3";
+
+// Onde — node-facing wire protocol.
+//
+// Stable contract spoken by:
+//   * producers calling into a node (Append)
+//   * primary↔backup replication (Replicate, bidirectional stream — T6 §11.1)
+//   * consumers pulling events by hash (Pull — T8 §13.1)
+//   * Phi Accrual failure detector heartbeats (Heartbeat — T6 §10.1)
+//
+// Wire layout for the {@code OndeEventProto} message mirrors the in-memory
+// {@code io.onde.protocol.event.OndeEvent} record one-for-one. The
+// {@code producer_key_fingerprint} field carries the 32-byte SHA-256 of the
+// producer's DER public key — the same bytes that go into the canonical
+// hash preimage (see {@code io.onde.protocol.chain.HashComputer}) so the
+// receiver can recompute the chain hash without needing the full public key
+// out-of-band.
+
+package io.onde.proto;
+
+option java_package = "io.onde.proto";
+option java_multiple_files = true;
+option java_outer_classname = "OndeNodeProto";
+
+service OndeNodeService {
+    // Producer → node append. Synchronous: returns once the local chain
+    // head has advanced (and, depending on durability mode, the backup has
+    // confirmed).
+    rpc Append(AppendRequest) returns (AppendResponse);
+
+    // Primary → backup replication. Bidirectional stream so the backup can
+    // ack each event (by hash + fsynced status) as soon as it lands on its
+    // local disk — see T6 §11.1.
+    rpc Replicate(stream ReplicateRequest) returns (stream ReplicateAck);
+
+    // Consumer pull events from a starting hash, bounded by max_events and
+    // max_bytes. Backpressure is consumer-driven (T8 §13.3 Flow Control).
+    rpc Pull(PullRequest) returns (PullResponse);
+
+    // Direct heartbeat for Phi Accrual failure detection (T6 §10.1).
+    // Carries the sender's HLC so receivers can advance their own clock.
+    rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}
+
+// -----------------------------------------------------------------------------
+// Append
+// -----------------------------------------------------------------------------
+
+message AppendRequest {
+    string producer_id              = 1;
+    int32  shard_id                 = 2;
+    bytes  parent_hash              = 3;  // 32 bytes — the producer's view of head
+    int64  hlc                      = 4;  // see HybridLogicalClock encoding
+    bytes  schema_hash              = 5;  // 32 bytes — SHA-256 of schema descriptor
+    bytes  payload                  = 6;
+    bytes  signature                = 7;  // DER ECDSA over the canonical preimage
+    bytes  idempotency_token        = 8;  // optional — empty bytes ≡ "not provided"
+    repeated bytes intended_after   = 9;  // each entry = 32 bytes
+    bytes  producer_key_fingerprint = 10; // 32 bytes — SHA-256 of producer's DER public key
+}
+
+message AppendResponse {
+    bytes              event_hash    = 1;  // 32 bytes — the chain head after this append
+    Durability         durability    = 2;
+    WriteThrottleHint  throttle_hint = 3;
+
+    // T5 §10.3 — durability state surfaced to the producer at ack time.
+    enum Durability {
+        LOCAL    = 0;  // primary fsync done; backup not yet involved
+        REGIONAL = 1;  // primary + backup confirmed (default success)
+        DEGRADED = 2;  // primary acked, backup pending within grace period
+    }
+
+    // T18 — backpressure hint to the producer SDK before the system trips
+    // into DEGRADED.
+    enum WriteThrottleHint {
+        NONE     = 0;
+        SLOW_DOWN = 1;
+        BACK_OFF  = 2;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Replicate (primary → backup, bidirectional stream)
+// -----------------------------------------------------------------------------
+
+message ReplicateRequest {
+    string         producer_id = 1;
+    int32          shard_id    = 2;
+    OndeEventProto event       = 3;
+}
+
+message ReplicateAck {
+    bytes  event_hash      = 1;  // 32 bytes — confirms a specific event
+    bool   fsynced         = 2;  // true ≡ on durable storage at the backup
+    string replica_node_id = 3;  // identifies the acking backup node
+}
+
+// -----------------------------------------------------------------------------
+// Pull (consumer)
+// -----------------------------------------------------------------------------
+
+message PullRequest {
+    string producer_id = 1;
+    bytes  from_hash   = 2;  // 32 bytes — last hash the consumer processed
+    int32  max_events  = 3;
+    int32  max_bytes   = 4;
+}
+
+message PullResponse {
+    repeated OndeEventProto events    = 1;
+    bytes                   next_hash = 2;  // hash to use as from_hash on the next pull
+}
+
+// -----------------------------------------------------------------------------
+// Heartbeat (Phi Accrual)
+// -----------------------------------------------------------------------------
+
+// Health mode advertised by the heartbeating node (prompt 02.08, T3 fault model).
+// Mirrors io.onde.store.health.NodeHealthState.Mode. Backward-compatible: the default
+// value (UNSPECIFIED) is what older senders implicitly emit, and receivers treat it
+// identically to OPERATIONAL.
+enum NodeHealthMode {
+    NODE_HEALTH_UNSPECIFIED = 0;
+    NODE_HEALTH_OPERATIONAL = 1;
+    NODE_HEALTH_READ_ONLY   = 2;
+    NODE_HEALTH_FAILED      = 3;
+}
+
+message HeartbeatRequest {
+    string         node_id      = 1;
+    int64          hlc          = 2;
+    NodeHealthMode health_mode  = 3;
+}
+
+message HeartbeatResponse {
+    int64          server_hlc          = 1;
+    NodeHealthMode server_health_mode  = 2;
+}
+
+// -----------------------------------------------------------------------------
+// OndeEvent on the wire — mirrors io.onde.protocol.event.OndeEvent.
+// -----------------------------------------------------------------------------
+
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. This message is
+// embedded verbatim in archived .owp witness files (week 5), so a field-number
+// change breaks every archive ever produced as well as the gRPC wire protocol.
+// See docs/proto-evolution.md for the .owp-persisted contract.
+message OndeEventProto {
+    bytes hash                       = 1;  // 32 bytes
+    bytes parent_hash                = 2;  // 32 bytes
+    int64 hlc                        = 3;
+    bytes schema_hash                = 4;  // 32 bytes
+    bytes payload                    = 5;
+    bytes signature                  = 6;
+    repeated bytes intended_after    = 7;  // 32 bytes per entry
+    bytes producer_key_fingerprint   = 8;  // 32 bytes — see HashComputer preimage layout
+
+    // Reserved range for explicit future use. Numbers ≥ 16 use 2-byte varint
+    // encoding (more expensive on the wire), but this range is large enough to
+    // accommodate years of additions without ever risking a field-number
+    // collision with persisted .owp files. Fields 9–99 stay available for
+    // near-term additions; the 100–127 reservation is the immutable guard.
+    reserved 100 to 127;
+}

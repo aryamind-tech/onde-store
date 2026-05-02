@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+// Onde — etcd coordination payloads.
+//
+// Stored in etcd at /onde/producers/{producerId}/primary as the body of the
+// primary-ownership record. Updated atomically via etcd's Txn API on
+// promotion (T6 §11.1 fenced handover, invariant I4 — no double primary
+// per shard).
+//
+// Generation is monotonically increasing across the lifetime of a producer
+// and increments on each successful CAS. The {nodeId, generation} pair
+// uniquely identifies the current primary.
+
+package io.onde.proto.coordination;
+
+option java_package = "io.onde.proto.coordination";
+option java_multiple_files = true;
+option java_outer_classname = "CoordinationProto";
+
+message PrimaryRecord {
+    string node_id    = 1;
+    int64  generation = 2;
+}
+
+// ActiveSetRecord — prompt 02.07b. Stored in etcd at
+// /onde/cluster/active-set/{producerId}. Mutated only via etcd Txn keyed on
+// the current generation: every reconfiguration (promotion, backup eviction,
+// operator add-backup) increments the counter, which prevents stale writers
+// from overwriting newer state. See invariant I-AS-3 (atomic, fenced).
+//
+// total_disks() = 1 (primary) + len(backups). REGIONAL durability requires an
+// ack from every node in this record; the active set is committed in etcd
+// BEFORE the ack semantics relax — so a removed node cannot become primary
+// while still missing events the cluster has acked.
+//
+// min_replicas is the floor below which the cluster refuses to reconfigure
+// (invariant I-AS-2). With min_replicas=2 a 1-disk cluster cannot exist; if
+// removing the failing replica would breach the floor, the cluster transitions
+// to WRITE_BLOCKED instead.
+message ActiveSetRecord {
+    int64           generation   = 1;
+    string          primary      = 2;
+    repeated string backups      = 3;
+    uint32          min_replicas = 4;
+}

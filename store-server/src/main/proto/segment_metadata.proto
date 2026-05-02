@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+// Onde — Segment Metadata
+//
+// Stored in the cf_segments column family of CasStore, keyed by the
+// UTF-8 string "producerId/segmentId". Records describe a single
+// MappedByteBuffer segment file (see io.onde.protocol.segment.OndeSegment).
+//
+// Lifecycle:
+//   created_at + first_hash : populated on segment creation, after the
+//                             first event lands.
+//   last_hash, byte_size,
+//   event_count             : updated incrementally as events are appended.
+//   closed_at               : set when the segment rolls over (immutable
+//                             after this point — see T18 read cache).
+//   merkle_root             : computed at close time. Filled in week 5
+//                             when the Merkle tree builder is wired up;
+//                             stays empty until then.
+
+package io.onde.store.cas;
+
+option java_package = "io.onde.store.cas.proto";
+option java_multiple_files = true;
+option java_outer_classname = "SegmentMetadataProto";
+
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. This message is
+// archived inside .owp witness files (week 5) so a field-number change breaks
+// every previously-produced witness. See docs/proto-evolution.md.
+message SegmentMetadata {
+    int64 segment_id  = 1;
+    bytes first_hash  = 2;  // 32 bytes — SHA-256 of the first event
+    bytes last_hash   = 3;  // 32 bytes — SHA-256 of the last event
+    int64 byte_size   = 4;  // current file size in bytes
+    int64 event_count = 5;  // number of records appended
+    int64 created_at  = 6;  // millis since epoch
+    int64 closed_at   = 7;  // millis since epoch; 0 while open
+    bytes merkle_root = 8;  // 32 bytes — populated in week 5
+
+    // Reserved range for explicit future use; see OndeEventProto for rationale.
+    reserved 100 to 127;
+}
