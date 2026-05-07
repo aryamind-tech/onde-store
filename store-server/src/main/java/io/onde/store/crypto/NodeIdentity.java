@@ -5,6 +5,7 @@
 package io.onde.store.crypto;
 
 import io.onde.protocol.crypto.KeyFingerprint;
+import io.onde.sdk.EventSigner;
 import io.onde.verify.crypto.SignatureVerifier;
 import java.io.IOException;
 import java.nio.file.Files;

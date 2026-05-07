@@ -63,6 +63,7 @@
         <!-- Apache 2.0 sister modules. -->
         <onde-protocol.version>0.1.0-SNAPSHOT</onde-protocol.version>
         <onde-verify.version>0.1.0-SNAPSHOT</onde-verify.version>
+        <onde-sdk-java-core.version>0.1.0-SNAPSHOT</onde-sdk-java-core.version>
 
         <!-- Plugin versions. -->
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
@@ -169,14 +170,24 @@
 
             <!-- Apache 2.0 sister modules. -->
             <dependency>
-                <groupId>io.onde</groupId>
+                <groupId>ma.aryamind.onde</groupId>
                 <artifactId>onde-protocol</artifactId>
                 <version>${onde-protocol.version}</version>
             </dependency>
             <dependency>
-                <groupId>io.onde</groupId>
+                <groupId>ma.aryamind.onde</groupId>
                 <artifactId>onde-verify</artifactId>
                 <version>${onde-verify.version}</version>
+            </dependency>
+            <!-- EventSigner moved here from io.onde.store.crypto per prompt 07.06.2
+                 (2026-05-07) — basic ECDSA-P256 signing primitive belongs in the
+                 open SDK so third-party producers can produce verifiable events
+                 without the proprietary stack. ProducerContext / NodeIdentity
+                 consume it; advanced signers stay in onde-sdk-java-pro. -->
+            <dependency>
+                <groupId>ma.aryamind.onde</groupId>
+                <artifactId>onde-sdk-java-core</artifactId>
+                <version>${onde-sdk-java-core.version}</version>
             </dependency>
 
             <dependency>

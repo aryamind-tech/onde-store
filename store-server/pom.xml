@@ -28,14 +28,18 @@
     </properties>
 
     <dependencies>
-        <!-- Apache 2.0 sister modules: protocol types + verification primitives. -->
+        <!-- Apache 2.0 sister modules: protocol types + verification primitives + SDK core. -->
         <dependency>
-            <groupId>io.onde</groupId>
+            <groupId>ma.aryamind.onde</groupId>
             <artifactId>onde-protocol</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.onde</groupId>
+            <groupId>ma.aryamind.onde</groupId>
             <artifactId>onde-verify</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>ma.aryamind.onde</groupId>
+            <artifactId>onde-sdk-java-core</artifactId>
         </dependency>
 
         <!-- Storage + cryptography. (Chronicle Queue is in T32 component stack

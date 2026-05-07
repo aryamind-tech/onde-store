@@ -13,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.onde.protocol.crypto.KeyFingerprint;
+import io.onde.sdk.EventSigner;
 import io.onde.verify.crypto.SignatureVerifier;
 import java.io.IOException;
 import java.nio.file.Files;
