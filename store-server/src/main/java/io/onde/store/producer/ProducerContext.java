@@ -371,6 +371,50 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     /**
+     * Write a by-reference event (PM.01, spec v2.4). The {@link
+     * io.onde.protocol.content.ContentRef} is encoded into the canonical payload bytes via {@link
+     * io.onde.protocol.content.ContentRefCodec#encode}, and the event's schema_hash is overridden
+     * to the well-known {@link io.onde.protocol.content.ContentRefSchema#SCHEMA_HASH} regardless of
+     * this producer's active application schema. Verifiers and consumers detect the by-reference
+     * mode via that schema_hash.
+     */
+    public WriteResult writeRefEvent(
+            io.onde.protocol.content.ContentRef ref,
+            byte[] idempotencyToken,
+            List<EventHash> intendedAfter)
+            throws IOException {
+        Objects.requireNonNull(ref, "ref");
+        Objects.requireNonNull(intendedAfter, "intendedAfter");
+        if (idempotencyToken != null) {
+            Optional<EventHash> existing = cas.getDedupEntry(idempotencyToken);
+            if (existing.isPresent()) {
+                return new WriteResult.Deduplicated(existing.get());
+            }
+        }
+        byte[] payload = io.onde.protocol.content.ContentRefCodec.encode(ref);
+        OndeEvent event =
+                doWrite(
+                        payload,
+                        intendedAfter,
+                        io.onde.protocol.content.ContentRefSchema.SCHEMA_HASH);
+        if (idempotencyToken != null) {
+            boolean inserted = cas.putDedupEntry(idempotencyToken, event.hash());
+            if (!inserted) {
+                EventHash other =
+                        cas.getDedupEntry(idempotencyToken)
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalStateException(
+                                                        "putDedupEntry returned false but"
+                                                                + " getDedupEntry returned"
+                                                                + " empty"));
+                return new WriteResult.Deduplicated(other);
+            }
+        }
+        return new WriteResult.Written(event);
+    }
+
+    /**
      * Append an event received via SYNC replication from the primary (T6 §11.1). The event is
      * written as-is — its hash, signature, HLC, and producer-key fingerprint are not recomputed;
      * the primary already produced and signed it. This call validates only chain continuity: the
@@ -437,12 +481,24 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     private OndeEvent doWrite(byte[] payload, List<EventHash> intendedAfter) throws IOException {
+        return doWrite(payload, intendedAfter, /* schemaHashOverride= */ null);
+    }
+
+    /**
+     * Internal write path that allows the schema_hash to be overridden per-event. Used by the
+     * by-reference payload mode (PM.01, spec v2.4) so events of the well-known {@link
+     * io.onde.protocol.content.ContentRefSchema#SCHEMA_HASH} can land on a chain whose default
+     * schema is an application schema.
+     */
+    OndeEvent doWrite(byte[] payload, List<EventHash> intendedAfter, byte[] schemaHashOverride)
+            throws IOException {
         // Snapshot the caller's list so a later mutation by the caller cannot retroactively
         // change the canonical hash preimage we computed below.
         List<EventHash> intendedAfterSnapshot = List.copyOf(intendedAfter);
         // Snapshot the active schema hash for this whole write — a concurrent SchemaRegistry
         // .publish() landing mid-CAS-loop must not change which schema this event references.
-        byte[] activeSchemaHash = this.schemaHash;
+        // If a per-write override is supplied (by-reference events), use that instead.
+        byte[] activeSchemaHash = schemaHashOverride != null ? schemaHashOverride : this.schemaHash;
         while (true) {
             EventHash currentHead = cas.getHead(producerId, shardId);
             long hlc = clock.now();
