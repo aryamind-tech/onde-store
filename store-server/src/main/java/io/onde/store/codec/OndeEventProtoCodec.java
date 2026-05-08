@@ -20,10 +20,10 @@ import java.util.List;
 /**
  * Wire-form codec for {@link OndeEvent}.
  *
- * <p>Public-API utility extracted from the now-internal gRPC service implementation
- * ({@code OndeNodeServiceImpl}) so that public types in {@code io.onde.store.replication}
- * (notably {@link io.onde.store.replication.ReplicationStreamClient}) can encode events for
- * the wire without depending on internal classes.
+ * <p>Public-API utility extracted from the now-internal gRPC service implementation ({@code
+ * OndeNodeServiceImpl}) so that public types in {@code io.onde.store.replication} (notably {@link
+ * io.onde.store.replication.ReplicationStreamClient}) can encode events for the wire without
+ * depending on internal classes.
  *
  * <p>Resolution per PO.03 (D6 public-vs-internal classification).
  */

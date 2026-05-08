@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.coordination;
+
 /**
  * Thrown by {@link EtcdCoordinator} when an etcd RPC fails (timeout, connection refused, deadline
  * exceeded). Per T29 ("etcd is not on the critical path for failure detection") callers may decide

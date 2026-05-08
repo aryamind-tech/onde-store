@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.sharding;
+
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.KV;
@@ -42,10 +43,10 @@ import java.util.function.IntConsumer;
  * current decoded value, so two nodes attempting to grow the count at the same time both witness a
  * deterministic outcome — exactly one transaction lands.
  *
- * <p>Mirrors {@link io.onde.store.internal.coordination.EtcdCoordinator}'s approach for the primary record
- * (mod-revision CAS, RPC timeout, marked-failure surfacing as {@link EtcdUnavailableException}).
- * The watch helper hops to a virtual-thread executor so a slow consumer can never block jetcd's
- * watch event loop.
+ * <p>Mirrors {@link io.onde.store.internal.coordination.EtcdCoordinator}'s approach for the primary
+ * record (mod-revision CAS, RPC timeout, marked-failure surfacing as {@link
+ * EtcdUnavailableException}). The watch helper hops to a virtual-thread executor so a slow consumer
+ * can never block jetcd's watch event loop.
  */
 public final class EtcdShardCoordinator implements ShardCoordinator, AutoCloseable {
 

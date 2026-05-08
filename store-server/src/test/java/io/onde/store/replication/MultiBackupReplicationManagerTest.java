@@ -23,6 +23,7 @@ import io.onde.store.BackupNodeServer;
 import io.onde.store.OndeNodeServer;
 import io.onde.store.OndeNodeServerConfig;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.replication.MultiBackupReplicationManager;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
@@ -33,7 +34,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.replication.MultiBackupReplicationManager;
 /**
  * Unit-ish coverage of {@link MultiBackupReplicationManager} composition rules — invariants I-3N-1
  * (REGIONAL = all backups ack) and I-3N-2 (each backup an independent GPM). Uses real {@link
@@ -92,10 +92,12 @@ class MultiBackupReplicationManagerTest {
                                         .build());
         // Test access: addBackup is on the internal concrete class;
         // production callers use MultiBackupStatus (the narrowed public interface).
-        ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+        ((MultiBackupReplicationManager) primary.multiBackup())
+                .addBackup("node-2", "127.0.0.1:" + p2);
         // Test access: addBackup is on the internal concrete class;
         // production callers use MultiBackupStatus (the narrowed public interface).
-        ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+        ((MultiBackupReplicationManager) primary.multiBackup())
+                .addBackup("node-3", "127.0.0.1:" + p3);
 
         ManagedChannel client = channelTo(primary.port());
         try {
@@ -144,10 +146,12 @@ class MultiBackupReplicationManagerTest {
                                         .build());
         // Test access: addBackup is on the internal concrete class;
         // production callers use MultiBackupStatus (the narrowed public interface).
-        ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+        ((MultiBackupReplicationManager) primary.multiBackup())
+                .addBackup("node-2", "127.0.0.1:" + p2);
         // Test access: addBackup is on the internal concrete class;
         // production callers use MultiBackupStatus (the narrowed public interface).
-        ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+        ((MultiBackupReplicationManager) primary.multiBackup())
+                .addBackup("node-3", "127.0.0.1:" + p3);
 
         ManagedChannel client = channelTo(primary.port());
         try {
@@ -207,10 +211,12 @@ class MultiBackupReplicationManagerTest {
                                         .build());
         // Test access: addBackup is on the internal concrete class;
         // production callers use MultiBackupStatus (the narrowed public interface).
-        ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+        ((MultiBackupReplicationManager) primary.multiBackup())
+                .addBackup("node-2", "127.0.0.1:" + p2);
         // Test access: addBackup is on the internal concrete class;
         // production callers use MultiBackupStatus (the narrowed public interface).
-        ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+        ((MultiBackupReplicationManager) primary.multiBackup())
+                .addBackup("node-3", "127.0.0.1:" + p3);
 
         ManagedChannel client = channelTo(primary.port());
         try {
@@ -340,7 +346,8 @@ class MultiBackupReplicationManagerTest {
                         new io.onde.store.internal.coordination.ActiveSet(
                                 1L, "node-1", java.util.List.of("node-2"), 2));
                 io.onde.store.internal.coordination.ActiveSetManager mgr =
-                        io.onde.store.internal.coordination.ActiveSetManager.open(coord, PRODUCER_ID);
+                        io.onde.store.internal.coordination.ActiveSetManager.open(
+                                coord, PRODUCER_ID);
 
                 try (MultiBackupReplicationManager mbrm =
                         MultiBackupReplicationManager.builder()

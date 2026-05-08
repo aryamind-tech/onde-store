@@ -18,8 +18,9 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.protocol.time.HybridLogicalClock;
 import io.onde.store.health.DiskSpaceGuard;
 import io.onde.store.health.NodeHealthState;
-import io.onde.store.producer.ProducerContext;
+import io.onde.store.internal.BackupNodeServiceImpl;
 import io.onde.store.internal.read.PullHandler;
+import io.onde.store.producer.ProducerContext;
 import io.onde.store.read.ReadCache;
 import java.io.IOException;
 import java.time.Duration;
@@ -29,7 +30,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import io.onde.store.internal.BackupNodeServiceImpl;
 /**
  * gRPC node server in the backup role (T6 §11.1). Owns one follower {@link ProducerContext} (no
  * client appends — only replicated events from the primary's {@link
@@ -39,8 +39,9 @@ import io.onde.store.internal.BackupNodeServiceImpl;
  * <p>Mirrors {@link OndeNodeServer}'s lifecycle: virtual-thread executor, graceful shutdown within
  * the configured timeout, AutoCloseable. The split into two server classes is deliberate — the role
  * transition is easier to reason about with two distinct types than with a runtime {@code Mode}
- * flag. After {@link #promote()} (driven by {@link io.onde.store.internal.coordination.BackupPromoter} on
- * CAS win), the service flips its append/pull paths into primary-mode and, if a {@link
+ * flag. After {@link #promote()} (driven by {@link
+ * io.onde.store.internal.coordination.BackupPromoter} on CAS win), the service flips its
+ * append/pull paths into primary-mode and, if a {@link
  * io.onde.store.internal.replication.MultiBackupReplicationManager} has been attached via {@link
  * #attachMultiBackup}, fans subsequent writes out to the remaining backups (T6 §11.1, prompt
  * 02.07).
@@ -99,10 +100,10 @@ public final class BackupNodeServer implements AutoCloseable {
     }
 
     /**
-     * Attach a {@link io.onde.store.internal.replication.MultiBackupReplicationManager} that takes effect
-     * once this node has been {@link #promote() promoted}. Wired by the cluster-aware promotion
-     * callback so the just-promoted primary can fan-out subsequent writes to the remaining backups
-     * (T6 §11.1, prompt 02.07).
+     * Attach a {@link io.onde.store.internal.replication.MultiBackupReplicationManager} that takes
+     * effect once this node has been {@link #promote() promoted}. Wired by the cluster-aware
+     * promotion callback so the just-promoted primary can fan-out subsequent writes to the
+     * remaining backups (T6 §11.1, prompt 02.07).
      */
     public io.onde.store.internal.replication.MultiBackupReplicationManager attachMultiBackup(
             io.onde.store.internal.replication.MultiBackupReplicationManager mbrm) {

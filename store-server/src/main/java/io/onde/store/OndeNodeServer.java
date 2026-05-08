@@ -17,19 +17,20 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.time.HybridLogicalClock;
-import io.onde.store.internal.coordination.ActiveSetManager;
 import io.onde.store.coordination.ActiveSetMembershipCheck;
 import io.onde.store.coordination.CoordinationStore;
 import io.onde.store.coordination.PrimarySelfCheck;
 import io.onde.store.health.DiskSpaceGuard;
 import io.onde.store.health.NodeHealthState;
+import io.onde.store.internal.OndeNodeServiceImpl;
+import io.onde.store.internal.coordination.ActiveSetManager;
 import io.onde.store.internal.migration.MigrationRegistry;
 import io.onde.store.internal.migration.OndeMigrationServiceImpl;
-import io.onde.store.producer.ProducerContext;
 import io.onde.store.internal.read.PullHandler;
+import io.onde.store.internal.replication.MultiBackupReplicationManager;
+import io.onde.store.producer.ProducerContext;
 import io.onde.store.read.ReadCache;
 import io.onde.store.replication.GracePeriodManager;
-import io.onde.store.internal.replication.MultiBackupReplicationManager;
 import io.onde.store.replication.ReplicationStreamClient;
 import java.io.IOException;
 import java.time.Duration;
@@ -40,7 +41,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
-import io.onde.store.internal.OndeNodeServiceImpl;
 /**
  * gRPC node server. Owns one {@link ProducerContext} (single-shard for now), exposes the {@link
  * OndeNodeServiceImpl} on {@link #port()}, and runs every request handler on a virtual thread (Java
@@ -472,8 +472,8 @@ public final class OndeNodeServer implements AutoCloseable {
      * Read-only status view of the multi-backup replication manager wired into this server, or
      * {@code null}.
      *
-     * <p>The implementation type is internal — callers see only the
-     * {@link io.onde.store.replication.MultiBackupStatus} contract.
+     * <p>The implementation type is internal — callers see only the {@link
+     * io.onde.store.replication.MultiBackupStatus} contract.
      */
     public io.onde.store.replication.MultiBackupStatus multiBackup() {
         return multiBackup;

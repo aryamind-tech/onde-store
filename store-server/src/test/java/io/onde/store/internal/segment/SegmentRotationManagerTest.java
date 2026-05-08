@@ -46,7 +46,8 @@ class SegmentRotationManagerTest {
     @Test
     void sizeTriggerFiresWhenSegmentExceedsMax() {
         SegmentRotationManager m = new SegmentRotationManager(0, TEN_MIB);
-        // Use a clock pinned to a moment well before the time trigger so size is the only candidate.
+        // Use a clock pinned to a moment well before the time trigger so size is the only
+        // candidate.
         Instant now = Instant.parse("2026-05-08T18:00:00Z");
         Clock clock = Clock.fixed(now, ZoneOffset.UTC);
         m = new SegmentRotationManager(0, TEN_MIB, clock);
@@ -58,7 +59,8 @@ class SegmentRotationManagerTest {
     @Test
     void sizeTriggerDoesNotFireAtMaxBoundary() {
         Instant now = Instant.parse("2026-05-08T18:00:00Z");
-        SegmentRotationManager m = new SegmentRotationManager(0, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
+        SegmentRotationManager m =
+                new SegmentRotationManager(0, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
         Instant lastRotated = Instant.parse("2026-05-08T17:00:00Z");
         // Exactly at the max — strictly greater is required to fire.
         assertThat(m.shouldRotate(TEN_MIB, lastRotated)).isEqualTo(Trigger.NONE);
@@ -68,7 +70,8 @@ class SegmentRotationManagerTest {
     void timeTriggerFiresOnceAtConfiguredHour() {
         // rotation hour = 03:00 UTC; segment last rotated yesterday at 02:00 UTC.
         Instant now = Instant.parse("2026-05-08T03:00:00Z");
-        SegmentRotationManager m = new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
+        SegmentRotationManager m =
+                new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
         Instant lastRotated = Instant.parse("2026-05-07T02:00:00Z");
         assertThat(m.shouldRotate(0L, lastRotated)).isEqualTo(Trigger.TIME_BASED);
     }
@@ -76,7 +79,8 @@ class SegmentRotationManagerTest {
     @Test
     void timeTriggerSuppressedAfterAlreadyRotatedToday() {
         Instant now = Instant.parse("2026-05-08T18:00:00Z");
-        SegmentRotationManager m = new SegmentRotationManager(0, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
+        SegmentRotationManager m =
+                new SegmentRotationManager(0, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
         // Segment rotated today at 04:00 UTC — after today's 00:00 rotation moment.
         Instant lastRotated = Instant.parse("2026-05-08T04:00:00Z");
         assertThat(m.shouldRotate(0L, lastRotated)).isEqualTo(Trigger.NONE);
@@ -86,7 +90,8 @@ class SegmentRotationManagerTest {
     void timeTriggerNotFiredBeforeRotationMoment() {
         // rotation hour = 03:00 UTC; current time is 02:00 UTC; segment last rotated yesterday.
         Instant now = Instant.parse("2026-05-08T02:00:00Z");
-        SegmentRotationManager m = new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
+        SegmentRotationManager m =
+                new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
         Instant lastRotated = Instant.parse("2026-05-07T05:00:00Z");
         // Today's 03:00 hasn't arrived yet, but yesterday's 03:00 was at 2026-05-07T03:00 — segment
         // rotated AFTER that (at 05:00), so no rotation pending.
@@ -98,9 +103,11 @@ class SegmentRotationManagerTest {
         // rotation hour = 03:00 UTC; current time is 02:00 UTC (today); segment last rotated
         // at midnight yesterday — BEFORE yesterday's 03:00 rotation moment.
         Instant now = Instant.parse("2026-05-08T02:00:00Z");
-        SegmentRotationManager m = new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
+        SegmentRotationManager m =
+                new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
         Instant lastRotated = Instant.parse("2026-05-07T00:00:00Z");
-        // The most recent rotation moment ≤ now is yesterday at 03:00 (since today's hasn't arrived).
+        // The most recent rotation moment ≤ now is yesterday at 03:00 (since today's hasn't
+        // arrived).
         // Segment was last rotated BEFORE that moment, so a rotation is overdue.
         assertThat(m.shouldRotate(0L, lastRotated)).isEqualTo(Trigger.TIME_BASED);
     }
@@ -109,7 +116,8 @@ class SegmentRotationManagerTest {
     void sizeTriggerWinsOverTime() {
         // Both triggers would fire — size first (capacity is a hard bound).
         Instant now = Instant.parse("2026-05-08T03:00:00Z");
-        SegmentRotationManager m = new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
+        SegmentRotationManager m =
+                new SegmentRotationManager(3, TEN_MIB, Clock.fixed(now, ZoneOffset.UTC));
         Instant lastRotated = Instant.parse("2026-05-07T02:00:00Z");
         assertThat(m.shouldRotate(TEN_MIB + 1, lastRotated)).isEqualTo(Trigger.SIZE_BASED);
     }

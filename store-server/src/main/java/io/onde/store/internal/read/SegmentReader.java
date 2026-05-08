@@ -9,12 +9,13 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.read;
+
 import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.internal.segment.CorruptedSegmentException;
-import io.onde.store.segment.OndeSegment;
 import io.onde.store.internal.segment.SegmentHeader;
+import io.onde.store.segment.OndeSegment;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;

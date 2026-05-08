@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.migration;
+
 import com.google.protobuf.ByteString;
 import io.grpc.ManagedChannel;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
@@ -23,10 +24,12 @@ import io.onde.proto.migration.TransferHeader;
 import io.onde.proto.migration.TransferRequest;
 import io.onde.proto.migration.TransferResult;
 import io.onde.protocol.event.EventHash;
-import io.onde.store.internal.OndeNodeServiceImpl;
 import io.onde.store.coordination.CoordinationStore;
-import io.onde.store.producer.ProducerContext;
+import io.onde.store.internal.OndeNodeServiceImpl;
 import io.onde.store.internal.segment.SegmentManager;
+import io.onde.store.migration.MigrationFreeze;
+import io.onde.store.migration.MigrationState;
+import io.onde.store.producer.ProducerContext;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,8 +41,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.onde.store.migration.MigrationFreeze;
-import io.onde.store.migration.MigrationState;
 /**
  * Source-side driver for the producer-migration protocol (T15, prompt 04.05). One instance per
  * in-flight migration; the gRPC {@code Migrate} handler creates it, calls {@link #run}, and

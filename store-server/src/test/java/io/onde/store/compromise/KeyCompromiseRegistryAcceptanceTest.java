@@ -19,6 +19,7 @@ import io.onde.protocol.compromise.UnauthorizedReporterException;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.compromise.KeyCompromiseScanner;
 import io.onde.store.producer.ProducerContext;
 import io.onde.verify.chain.ChainVerificationResult;
 import io.onde.verify.chain.ChainVerifier;
@@ -32,7 +33,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.compromise.KeyCompromiseScanner;
 /**
  * Acceptance tests for prompt 04.03 — Key Revocation with Compromise Window.
  *

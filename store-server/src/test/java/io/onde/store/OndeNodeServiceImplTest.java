@@ -19,14 +19,15 @@ import io.grpc.stub.StreamObserver;
 import io.onde.proto.AppendRequest;
 import io.onde.proto.AppendResponse;
 import io.onde.protocol.time.HybridLogicalClock;
-import io.onde.store.internal.coordination.ActiveSet;
-import io.onde.store.internal.coordination.ActiveSetManager;
 import io.onde.store.coordination.ActiveSetMembershipCheck;
 import io.onde.store.coordination.InMemoryCoordinationStore;
 import io.onde.store.coordination.PrimarySelfCheck;
 import io.onde.store.crypto.KeyManager;
 import io.onde.store.health.DiskSpaceGuard;
 import io.onde.store.health.NodeHealthState;
+import io.onde.store.internal.OndeNodeServiceImpl;
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.ActiveSetManager;
 import io.onde.store.producer.ProducerContext;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -43,7 +44,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.OndeNodeServiceImpl;
 /**
  * Unit-level coverage of the per-append guard chain (prompt 02.08, Gap 2 + 02.08b). Drives {@link
  * OndeNodeServiceImpl#append} directly with a {@link CapturingObserver} — no gRPC server required —

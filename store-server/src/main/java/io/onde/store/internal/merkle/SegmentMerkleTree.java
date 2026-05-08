@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.merkle;
+
 import io.onde.protocol.event.EventHash;
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.SegmentMetadata;

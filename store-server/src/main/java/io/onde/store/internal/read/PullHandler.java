@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.read;
+
 import com.google.protobuf.ByteString;
 import io.onde.proto.OndeEventProto;
 import io.onde.proto.PullRequest;
@@ -17,15 +18,15 @@ import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.internal.OndeNodeServiceImpl;
-import io.onde.store.producer.ProducerContext;
-import io.onde.store.segment.OndeSegment;
 import io.onde.store.internal.segment.SegmentManager;
+import io.onde.store.producer.ProducerContext;
+import io.onde.store.read.ReadCache;
+import io.onde.store.segment.OndeSegment;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 
-import io.onde.store.read.ReadCache;
 /**
  * Implements the consumer-pull walk described in T8 §13.1, on top of {@link ReadCache} for closed
  * segments. Open segments still read directly from the {@link OndeSegment#records() mmap'd active

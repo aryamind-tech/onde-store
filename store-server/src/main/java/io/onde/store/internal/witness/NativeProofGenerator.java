@@ -9,11 +9,12 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.witness;
+
 import com.google.protobuf.ByteString;
 import io.onde.protocol.event.OndeEvent;
-import io.onde.store.witness.analysis.AnalysisFlag;
 import io.onde.store.internal.witness.analysis.CausalLinkAssessor;
 import io.onde.store.internal.witness.analysis.CorroborationComputer;
+import io.onde.store.witness.analysis.AnalysisFlag;
 import io.onde.verify.MerkleTree;
 import io.onde.verify.gen.EventSource;
 import io.onde.verify.gen.ProofGenerationException;

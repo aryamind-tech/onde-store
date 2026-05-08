@@ -15,6 +15,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.onde.store.internal.coordination.EtcdCoordinator;
+import io.onde.store.internal.coordination.EtcdUnavailableException;
 import java.time.Duration;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -23,8 +25,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
-import io.onde.store.internal.coordination.EtcdCoordinator;
-import io.onde.store.internal.coordination.EtcdUnavailableException;
 /**
  * Reachability-gauge integration tests for {@link EtcdCoordinator} (prompt 02.10, Gap C — deferred
  * from the original 02.10 PR). Mirrors the testcontainer scaffolding from {@code

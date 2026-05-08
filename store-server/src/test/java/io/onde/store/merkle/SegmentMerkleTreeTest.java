@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.onde.protocol.event.EventHash;
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.SegmentMetadata;
+import io.onde.store.internal.merkle.SegmentMerkleTree;
 import io.onde.verify.MerkleTree;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -30,7 +31,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.merkle.SegmentMerkleTree;
 /**
  * Tests {@link SegmentMerkleTree} in isolation against a real on-disk {@link CasStore}. The point
  * of every test is to confirm two properties together:

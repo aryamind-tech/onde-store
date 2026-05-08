@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.detection;
+
 import io.grpc.Deadline;
 import io.grpc.ManagedChannel;
 import io.onde.proto.HeartbeatRequest;
@@ -205,13 +206,15 @@ public final class HeartbeatService implements AutoCloseable {
         }
 
         public Builder interval(Duration interval) {
-            this.interval = io.onde.store.internal.ConfigValidation.requirePositive(interval, "interval");
+            this.interval =
+                    io.onde.store.internal.ConfigValidation.requirePositive(interval, "interval");
             return this;
         }
 
         public Builder rpcDeadline(Duration deadline) {
             this.rpcDeadline =
-                    io.onde.store.internal.ConfigValidation.requirePositive(deadline, "rpcDeadline");
+                    io.onde.store.internal.ConfigValidation.requirePositive(
+                            deadline, "rpcDeadline");
             return this;
         }
 

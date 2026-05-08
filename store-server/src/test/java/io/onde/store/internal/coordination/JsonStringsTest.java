@@ -16,7 +16,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.coordination.JsonStrings;
 class JsonStringsTest {
 
     @Test

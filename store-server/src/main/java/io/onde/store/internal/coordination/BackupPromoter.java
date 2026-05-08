@@ -9,10 +9,12 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.coordination;
+
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import io.onde.proto.coordination.PrimaryRecord;
+import io.onde.store.coordination.CoordinationStore;
 import io.onde.store.internal.ConfigValidation;
 import io.onde.store.internal.detection.PhiAccrualDetector;
 import java.time.Duration;
@@ -25,7 +27,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-import io.onde.store.coordination.CoordinationStore;
 /**
  * Backup-side primary-promotion driver (T6 §11.1 Fenced Handover Protocol). Watches a {@link
  * PhiAccrualDetector} fed by heartbeats from the current primary; once phi crosses threshold the
@@ -351,7 +352,8 @@ public final class BackupPromoter implements AutoCloseable {
 
         public Builder pollInterval(Duration interval) {
             this.pollInterval =
-                    io.onde.store.internal.ConfigValidation.requirePositive(interval, "pollInterval");
+                    io.onde.store.internal.ConfigValidation.requirePositive(
+                            interval, "pollInterval");
             return this;
         }
 

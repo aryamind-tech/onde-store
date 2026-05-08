@@ -18,16 +18,16 @@ import java.time.ZonedDateTime;
 import java.util.Objects;
 
 /**
- * Decides when the active segment should rotate. Per D43.1 (in
- * {@code onde/docs/SPEC_DECISIONS.md}), two triggers fire whichever first:
+ * Decides when the active segment should rotate. Per D43.1 (in {@code
+ * onde/docs/SPEC_DECISIONS.md}), two triggers fire whichever first:
  *
  * <ul>
  *   <li><b>Time-based:</b> at the configured UTC hour-of-day (default 00:00). Each calendar day's
  *       window fires exactly once, the first time the active segment is checked at or after the
  *       configured hour. Segments that have already rotated for "today" (i.e. {@code lastRotatedAt}
- *       is on or after today's rotation moment) do NOT re-rotate.</li>
- *   <li><b>Size-based:</b> when the active segment's size in bytes exceeds the configured
- *       {@code segmentMaxBytes}. Default 128 MiB.</li>
+ *       is on or after today's rotation moment) do NOT re-rotate.
+ *   <li><b>Size-based:</b> when the active segment's size in bytes exceeds the configured {@code
+ *       segmentMaxBytes}. Default 128 MiB.
  * </ul>
  *
  * <p>This class is pure decision logic — it does not own the segment state, does not perform the
@@ -44,8 +44,10 @@ public final class SegmentRotationManager {
     private final long segmentMaxBytes;
     private final Clock clock;
 
-    /** Reasons rotation can fire. Mirrors the {@code RotationTrigger} proto enum in
-     * onde-protocol's {@code SegmentRotation} message. */
+    /**
+     * Reasons rotation can fire. Mirrors the {@code RotationTrigger} proto enum in onde-protocol's
+     * {@code SegmentRotation} message.
+     */
     public enum Trigger {
         /** No rotation needed. Caller continues appending to the active segment. */
         NONE,
@@ -59,7 +61,9 @@ public final class SegmentRotationManager {
         this(rotationUtcHour, segmentMaxBytes, Clock.systemUTC());
     }
 
-    /** Test constructor — accepts an arbitrary {@link Clock} for deterministic time-based testing. */
+    /**
+     * Test constructor — accepts an arbitrary {@link Clock} for deterministic time-based testing.
+     */
     public SegmentRotationManager(int rotationUtcHour, long segmentMaxBytes, Clock clock) {
         if (rotationUtcHour < 0 || rotationUtcHour > 23) {
             throw new IllegalArgumentException(

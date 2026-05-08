@@ -9,9 +9,10 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.read;
-import io.onde.protocol.event.EventHash;
 
+import io.onde.protocol.event.EventHash;
 import io.onde.store.read.ReadCache;
+
 /**
  * Thrown by {@link ReadCache} when the Merkle root computed from a freshly-loaded segment does not
  * match the value stored in {@link io.onde.store.cas.proto.SegmentMetadata}. This is a loud

@@ -9,6 +9,8 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.coordination;
+
+import io.onde.store.coordination.CoordinationStore;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -17,7 +19,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
-import io.onde.store.coordination.CoordinationStore;
 /**
  * Owns the local view of the cluster's {@link ActiveSet} and drives reconfiguration when a backup
  * permanently fails or an operator re-adds one (prompt 02.07b). Every mutation is an etcd CAS keyed

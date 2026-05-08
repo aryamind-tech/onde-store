@@ -28,6 +28,7 @@ import io.onde.protocol.schema.SchemaHandle;
 import io.onde.protocol.schema.proto.SchemaEvent;
 import io.onde.store.cas.CasStore;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.schema.SchemaResolver;
 import io.onde.store.producer.ProducerContext;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -41,7 +42,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.schema.SchemaResolver;
 /**
  * Acceptance tests for prompt 04.01 — Schema Registry with Automatic Resolution.
  *

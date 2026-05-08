@@ -553,13 +553,15 @@ public final class GracePeriodManager implements AutoCloseable {
 
         public Builder gracePeriod(Duration gracePeriod) {
             this.gracePeriod =
-                    io.onde.store.internal.ConfigValidation.requirePositive(gracePeriod, "gracePeriod");
+                    io.onde.store.internal.ConfigValidation.requirePositive(
+                            gracePeriod, "gracePeriod");
             return this;
         }
 
         public Builder replicationTimeout(Duration timeout) {
             this.replicationTimeout =
-                    io.onde.store.internal.ConfigValidation.requirePositive(timeout, "replicationTimeout");
+                    io.onde.store.internal.ConfigValidation.requirePositive(
+                            timeout, "replicationTimeout");
             return this;
         }
 

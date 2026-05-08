@@ -9,13 +9,14 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.migration;
+
+import io.onde.store.migration.MigrationState;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.onde.store.migration.MigrationState;
 /**
  * State machine for the producer-migration protocol (T15, prompt 04.05).
  *

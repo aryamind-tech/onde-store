@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.replication;
+
 import io.grpc.ManagedChannel;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.micrometer.core.instrument.Counter;
@@ -20,6 +21,9 @@ import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.ActiveSetMetadata;
 import io.onde.store.internal.coordination.ActiveSet;
 import io.onde.store.internal.coordination.ActiveSetManager;
+import io.onde.store.replication.GracePeriodManager;
+import io.onde.store.replication.ReplicationStreamClient;
+import io.onde.store.replication.WriteUnavailableException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -37,9 +41,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.onde.store.replication.GracePeriodManager;
-import io.onde.store.replication.ReplicationStreamClient;
-import io.onde.store.replication.WriteUnavailableException;
 /**
  * Per-primary fan-out replication manager (T6 §11.1, prompt 02.07). Owns one {@link
  * ReplicationStreamClient} and one {@link GracePeriodManager} per active backup, so each backup has
@@ -344,8 +345,8 @@ public final class MultiBackupReplicationManager
      *
      * <ul>
      *   <li>Initial cluster bootstrap — once per peer at startup
-     *   <li>The {@link io.onde.store.internal.coordination.BackupPromoter} callback after winning the
-     *       primary CAS, for every node remaining in the etcd backup list
+     *   <li>The {@link io.onde.store.internal.coordination.BackupPromoter} callback after winning
+     *       the primary CAS, for every node remaining in the etcd backup list
      * </ul>
      */
     public void addBackup(String nodeId, String endpoint) {
@@ -537,13 +538,15 @@ public final class MultiBackupReplicationManager
 
         public Builder replicationTimeout(Duration timeout) {
             this.replicationTimeout =
-                    io.onde.store.internal.ConfigValidation.requirePositive(timeout, "replicationTimeout");
+                    io.onde.store.internal.ConfigValidation.requirePositive(
+                            timeout, "replicationTimeout");
             return this;
         }
 
         public Builder gracePeriod(Duration gracePeriod) {
             this.gracePeriod =
-                    io.onde.store.internal.ConfigValidation.requirePositive(gracePeriod, "gracePeriod");
+                    io.onde.store.internal.ConfigValidation.requirePositive(
+                            gracePeriod, "gracePeriod");
             return this;
         }
 

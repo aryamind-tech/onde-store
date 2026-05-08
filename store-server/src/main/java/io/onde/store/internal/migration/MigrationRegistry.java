@@ -9,11 +9,12 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.migration;
+
+import io.onde.store.migration.MigrationFreeze;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.onde.store.migration.MigrationFreeze;
 /**
  * Per-node migration coordination state (T15, prompt 04.05). The Onde server runs a single producer
  * per node, so the registry holds at most one source-side and one target-side migration session at

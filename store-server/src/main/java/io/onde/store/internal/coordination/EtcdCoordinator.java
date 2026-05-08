@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.coordination;
+
 import com.google.protobuf.InvalidProtocolBufferException;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -27,6 +28,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import io.onde.proto.coordination.ActiveSetRecord;
 import io.onde.proto.coordination.PrimaryRecord;
+import io.onde.store.coordination.CoordinationStore;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -43,7 +45,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-import io.onde.store.coordination.CoordinationStore;
 /**
  * etcd-backed coordinator for primary fencing AND multi-backup membership (T6 §11.1, T29, prompt
  * 02.07). See the {@link CoordinationStore} javadoc for the three address spaces.

@@ -10,6 +10,9 @@
  */
 package io.onde.store.segment;
 
+import io.onde.store.internal.segment.BufferUnmapper;
+import io.onde.store.internal.segment.CorruptedSegmentException;
+import io.onde.store.internal.segment.SegmentHeader;
 import java.io.IOException;
 import java.lang.invoke.VarHandle;
 import java.nio.MappedByteBuffer;
@@ -24,9 +27,6 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.CRC32;
 
-import io.onde.store.internal.segment.BufferUnmapper;
-import io.onde.store.internal.segment.CorruptedSegmentException;
-import io.onde.store.internal.segment.SegmentHeader;
 /**
  * Fixed-size, append-only segment backed by a single {@link MappedByteBuffer}.
  *

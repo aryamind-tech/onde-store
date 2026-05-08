@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.onde.protocol.crypto.KeyFingerprint;
 import io.onde.sdk.EventSigner;
+import io.onde.store.internal.crypto.NodeIdentity;
 import io.onde.verify.crypto.SignatureVerifier;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -30,7 +31,6 @@ import java.security.PublicKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.crypto.NodeIdentity;
 class CryptoTest {
 
     private final KeyManager manager = new KeyManager();

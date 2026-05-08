@@ -19,13 +19,13 @@ import io.onde.protocol.schema.SchemaEvolutionValidator;
 import io.onde.protocol.schema.SchemaHandle;
 import io.onde.protocol.schema.SchemaProducerId;
 import io.onde.protocol.schema.proto.SchemaEvent;
+import io.onde.store.internal.schema.SchemaResolver;
 import io.onde.store.producer.ProducerContext;
 import java.io.IOException;
 import java.util.Iterator;
 import java.util.Objects;
 import java.util.Optional;
 
-import io.onde.store.internal.schema.SchemaResolver;
 /**
  * Producer-side schema-registry handle (T26, prompt 04.01). Returned by {@link
  * ProducerContext#schemas()}; combines a publish path (writes to the {@code schemas/<producerId>}

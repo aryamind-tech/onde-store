@@ -29,12 +29,12 @@ import java.util.Objects;
  * @param keyPair ECDSA P-256 keypair — private signs events, public derives the producer-key
  *     fingerprint
  * @param tlsEnabled if {@code true}, mTLS is required; if {@code false}, plaintext (dev only)
- * @param segmentRotationUtcHour UTC hour-of-day at which time-based segment rotation fires
- *     (range 0..23, default 0). YAML key {@code segment.rotation_utc_hour}. Per D43.1 / D43.2.
- * @param segmentMaxBytes maximum segment size in bytes; rotation fires when current segment
- *     exceeds this (default 134217728 = 128 MiB). Must be {@code > 1048576} (1 MiB) — values
- *     below that almost certainly indicate a config typo. Per D43.1 / D43.2.
- *     YAML key {@code segment.max_bytes}.
+ * @param segmentRotationUtcHour UTC hour-of-day at which time-based segment rotation fires (range
+ *     0..23, default 0). YAML key {@code segment.rotation_utc_hour}. Per D43.1 / D43.2.
+ * @param segmentMaxBytes maximum segment size in bytes; rotation fires when current segment exceeds
+ *     this (default 134217728 = 128 MiB). Must be {@code > 1048576} (1 MiB) — values below that
+ *     almost certainly indicate a config typo. Per D43.1 / D43.2. YAML key {@code
+ *     segment.max_bytes}.
  */
 public record OndeNodeServerConfig(
         int port,
@@ -49,8 +49,8 @@ public record OndeNodeServerConfig(
         long segmentMaxBytes) {
 
     public static final int DEFAULT_SEGMENT_ROTATION_UTC_HOUR = 0;
-    public static final long DEFAULT_SEGMENT_MAX_BYTES = 134_217_728L;  // 128 MiB
-    public static final long MIN_SEGMENT_MAX_BYTES = 1_048_576L;        // 1 MiB
+    public static final long DEFAULT_SEGMENT_MAX_BYTES = 134_217_728L; // 128 MiB
+    public static final long MIN_SEGMENT_MAX_BYTES = 1_048_576L; // 1 MiB
 
     public OndeNodeServerConfig {
         Objects.requireNonNull(dataDir, "dataDir");
@@ -72,7 +72,8 @@ public record OndeNodeServerConfig(
         }
         if (segmentMaxBytes <= MIN_SEGMENT_MAX_BYTES) {
             throw new IllegalArgumentException(
-                    "segmentMaxBytes must be > " + MIN_SEGMENT_MAX_BYTES
+                    "segmentMaxBytes must be > "
+                            + MIN_SEGMENT_MAX_BYTES
                             + " (1 MiB) — values below this are almost certainly a typo; got "
                             + segmentMaxBytes);
         }

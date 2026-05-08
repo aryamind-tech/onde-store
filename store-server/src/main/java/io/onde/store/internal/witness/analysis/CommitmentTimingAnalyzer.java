@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.witness.analysis;
+
 import io.onde.verify.spec.CommitmentTimingAnalysis;
 import io.onde.verify.spec.HlcConfidence;
 import io.onde.verify.spec.TimingAssessment;

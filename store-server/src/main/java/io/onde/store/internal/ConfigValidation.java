@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal;
+
 import java.time.Duration;
 import java.util.Objects;
 

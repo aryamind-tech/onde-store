@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.coordination;
+
 import io.onde.proto.coordination.ActiveSetRecord;
 import java.util.List;
 import java.util.Objects;

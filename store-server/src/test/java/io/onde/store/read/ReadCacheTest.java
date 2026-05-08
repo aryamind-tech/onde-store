@@ -18,6 +18,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.store.cas.proto.SegmentMetadata;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.read.CorruptSegmentException;
 import io.onde.store.producer.ProducerContext;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -26,7 +27,6 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.read.CorruptSegmentException;
 class ReadCacheTest {
 
     private static final String PRODUCER = "payments";

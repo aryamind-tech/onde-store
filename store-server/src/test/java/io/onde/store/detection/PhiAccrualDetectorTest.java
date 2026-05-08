@@ -12,6 +12,7 @@ package io.onde.store.detection;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.onde.store.internal.detection.PhiAccrualDetector;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -20,7 +21,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.detection.PhiAccrualDetector;
 class PhiAccrualDetectorTest {
 
     @Test

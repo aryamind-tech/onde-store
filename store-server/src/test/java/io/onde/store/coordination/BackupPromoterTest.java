@@ -15,14 +15,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.proto.coordination.PrimaryRecord;
+import io.onde.store.internal.coordination.BackupPromoter;
 import io.onde.store.internal.detection.PhiAccrualDetector;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.coordination.BackupPromoter;
-import io.onde.store.internal.coordination.EtcdUnavailableException;
 class BackupPromoterTest {
 
     private static final String PRODUCER = "payments";

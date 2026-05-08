@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.witness.analysis;
+
 import com.google.protobuf.ByteString;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;

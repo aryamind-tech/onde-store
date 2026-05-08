@@ -85,6 +85,7 @@ public class CasStore implements AutoCloseable {
     private static final String CF_DEGRADATION = "cf_degradation";
     private static final String CF_ACTIVE_SET_META = "cf_active_set_meta";
     private static final String CF_SCHEMAS = "cf_schemas";
+
     /** D43 — immutable per-segment {root, leaf_count} written once at seal time. */
     private static final String CF_SEGMENT_META = "cf_segment_meta";
 
@@ -387,7 +388,11 @@ public class CasStore implements AutoCloseable {
         } catch (RocksDBException e) {
             throw new CasStoreException(
                     "putSegmentMetaEntry failed for "
-                            + producerId + "/" + shardId + "/" + segmentId,
+                            + producerId
+                            + "/"
+                            + shardId
+                            + "/"
+                            + segmentId,
                     e);
         }
     }

@@ -12,11 +12,11 @@ package io.onde.store.coordination;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.ActiveSetManager;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.coordination.ActiveSet;
-import io.onde.store.internal.coordination.ActiveSetManager;
 class ActiveSetMembershipCheckTest {
 
     private static final String PRODUCER = "payments";

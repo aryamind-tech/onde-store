@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.migration;
+
 import java.nio.file.Path;
 import java.util.Objects;
 

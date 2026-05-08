@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal;
+
 import com.google.protobuf.ByteString;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
@@ -34,12 +35,12 @@ import io.onde.store.health.DiskFullException;
 import io.onde.store.health.DiskSpaceGuard;
 import io.onde.store.health.NodeHealthState;
 import io.onde.store.health.NodeNotWritableException;
+import io.onde.store.internal.read.PullHandler;
+import io.onde.store.internal.replication.MultiBackupReplicationManager;
 import io.onde.store.migration.MigrationFreeze;
 import io.onde.store.migration.MigrationFreezeException;
 import io.onde.store.producer.ProducerContext;
-import io.onde.store.internal.read.PullHandler;
 import io.onde.store.replication.GracePeriodManager;
-import io.onde.store.internal.replication.MultiBackupReplicationManager;
 import io.onde.store.replication.ReplicationStreamClient;
 import io.onde.store.replication.WriteUnavailableException;
 import java.time.Duration;
@@ -417,8 +418,8 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
      * Combined with the in-lock {@link MigrationFreeze#enforceWritable()} check on the append path,
      * this guarantees the freeze→drain handshake: any in-flight {@code writeEvent} runs to
      * completion (it already holds the lock); subsequent acquirers observe {@code frozen=true} and
-     * bounce. Called by {@link io.onde.store.internal.migration.MigrationOrchestrator} on the {@code IDLE →
-     * FREEZING} transition.
+     * bounce. Called by {@link io.onde.store.internal.migration.MigrationOrchestrator} on the
+     * {@code IDLE → FREEZING} transition.
      */
     public void freezeAndDrain(MigrationFreeze freeze) {
         Objects.requireNonNull(freeze, "freeze");
@@ -553,13 +554,17 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
         };
     }
 
-    /** @deprecated Delegates to {@link io.onde.store.codec.OndeEventProtoCodec#toProto}. */
+    /**
+     * @deprecated Delegates to {@link io.onde.store.codec.OndeEventProtoCodec#toProto}.
+     */
     @Deprecated
     public static OndeEventProto toProto(OndeEvent e) {
         return io.onde.store.codec.OndeEventProtoCodec.toProto(e);
     }
 
-    /** @deprecated Delegates to {@link io.onde.store.codec.OndeEventProtoCodec#fromProto}. */
+    /**
+     * @deprecated Delegates to {@link io.onde.store.codec.OndeEventProtoCodec#fromProto}.
+     */
     @Deprecated
     public static OndeEvent fromProto(OndeEventProto p) {
         return io.onde.store.codec.OndeEventProtoCodec.fromProto(p);

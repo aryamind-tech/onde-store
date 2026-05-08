@@ -13,6 +13,7 @@ package io.onde.store.sharding;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.onde.store.internal.sharding.ShardRouter;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
@@ -20,7 +21,6 @@ import java.util.Random;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.sharding.ShardRouter;
 class ShardRouterTest {
 
     @Test

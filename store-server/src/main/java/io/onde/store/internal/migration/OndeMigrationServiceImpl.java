@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.migration;
+
 import io.grpc.stub.StreamObserver;
 import io.onde.proto.migration.MigrationProgress;
 import io.onde.proto.migration.MigrationRequest;
@@ -21,8 +22,8 @@ import io.onde.proto.migration.TransferResult;
 import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
-import io.onde.store.internal.OndeNodeServiceImpl;
 import io.onde.store.coordination.CoordinationStore;
+import io.onde.store.internal.OndeNodeServiceImpl;
 import io.onde.store.producer.ProducerContext;
 import io.onde.store.segment.OndeSegment;
 import io.onde.verify.chain.ChainVerificationResult;

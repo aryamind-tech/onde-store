@@ -27,12 +27,12 @@ import io.onde.store.BackupNodeServer;
 import io.onde.store.OndeNodeServer;
 import io.onde.store.OndeNodeServerConfig;
 import io.onde.store.cas.proto.ActiveSetMetadata;
+import io.onde.store.coordination.ActiveSetMembershipCheck;
+import io.onde.store.crypto.KeyManager;
 import io.onde.store.internal.coordination.ActiveSet;
 import io.onde.store.internal.coordination.ActiveSetManager;
-import io.onde.store.coordination.ActiveSetMembershipCheck;
 import io.onde.store.internal.coordination.BackupPromoter;
 import io.onde.store.internal.coordination.EtcdCoordinator;
-import io.onde.store.crypto.KeyManager;
 import io.onde.store.internal.detection.ClusterMetrics;
 import io.onde.store.internal.detection.HeartbeatService;
 import io.onde.store.internal.detection.PhiAccrualDetector;
@@ -307,10 +307,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
             // Cluster metrics — assertion target.
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
             ClusterMetrics.register(registry, "node-1", primary.multiBackup());
@@ -456,10 +458,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
 
             ManagedChannel client = channelTo(primary.port());
             try {
@@ -559,10 +563,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
             ClusterMetrics.register(registry, "node-1", primary.multiBackup());
 
@@ -676,10 +682,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
 
             Thread.sleep(1_500); // healthy phi window
 
@@ -790,10 +798,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
 
             ManagedChannel client = channelTo(primary.port());
             try {
@@ -928,10 +938,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
 
             // Cluster metrics — observe healthy_backup_count and active_set_size.
             SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -1068,10 +1080,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
 
             ManagedChannel client = channelTo(primary.port());
             try {
@@ -1176,10 +1190,12 @@ class ThreeNodeClusterIntegrationTest {
                                             .build());
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
             // Test access: addBackup is on the internal concrete class;
             // production callers use MultiBackupStatus (the narrowed public interface).
-            ((MultiBackupReplicationManager) primary.multiBackup()).addBackup("node-3", "127.0.0.1:" + p3);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
 
             ManagedChannel client = channelTo(primary.port());
             try {

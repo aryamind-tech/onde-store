@@ -11,6 +11,8 @@
 package io.onde.store.coordination;
 
 import io.onde.proto.coordination.PrimaryRecord;
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.EtcdUnavailableException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,9 +23,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
-import io.onde.store.internal.coordination.ActiveSet;
-import io.onde.store.internal.coordination.EtcdCoordinator;
-import io.onde.store.internal.coordination.EtcdUnavailableException;
 /**
  * Test double for {@link CoordinationStore}. Holds a {@link ConcurrentHashMap} keyed by producerId
  * for primary records, plus per-producer backup lists and per-node endpoints. CAS via {@link

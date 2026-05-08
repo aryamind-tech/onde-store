@@ -43,8 +43,6 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.witness.NativeProofGenerator;
-import io.onde.store.internal.witness.OndeStoreEventSource;
 /**
  * End-to-end tests for {@link NativeProofGenerator} using an in-memory {@link EventSource}. These
  * exercise the full generation pipeline — Merkle root, producer identity, self-attested

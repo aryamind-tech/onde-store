@@ -9,15 +9,16 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.compromise;
+
 import io.onde.protocol.compromise.KeyCompromiseDeclaration;
 import io.onde.protocol.compromise.KeyCompromiseWarning;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
+import io.onde.store.compromise.KeyCompromiseRegistry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-import io.onde.store.compromise.KeyCompromiseRegistry;
 /**
  * Scans a list of proof events against a list of declared key compromises and emits one {@link
  * KeyCompromiseWarning} per overlapping declaration (T19, prompt 04.03).

@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.witness.OndeStoreEventSource;
 import io.onde.store.producer.ProducerContext;
 import io.onde.verify.spec.SchemaRegistry;
 import java.nio.file.Path;
@@ -25,7 +26,6 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.witness.OndeStoreEventSource;
 /**
  * Adapter tests for {@link OndeStoreEventSource}: open a real {@link ProducerContext}, write a
  * handful of events, and confirm the HLC filtering, public-key resolution, and producer-id guards

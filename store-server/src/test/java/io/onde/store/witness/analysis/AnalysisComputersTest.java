@@ -15,6 +15,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
+import io.onde.store.internal.witness.analysis.CausalLinkAssessor;
+import io.onde.store.internal.witness.analysis.CommitmentTimingAnalyzer;
+import io.onde.store.internal.witness.analysis.CorroborationComputer;
 import io.onde.verify.spec.CausalAssessment;
 import io.onde.verify.spec.CausalLink;
 import io.onde.verify.spec.CommitmentTimingAnalysis;
@@ -28,9 +31,6 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
-import io.onde.store.internal.witness.analysis.CausalLinkAssessor;
-import io.onde.store.internal.witness.analysis.CommitmentTimingAnalyzer;
-import io.onde.store.internal.witness.analysis.CorroborationComputer;
 /**
  * Unit tests for the three T31 store-side analyzers and the {@link AnalysisFlag} CSV parser. Each
  * test exercises a single analyzer with a deterministic event set so the assertion is on field

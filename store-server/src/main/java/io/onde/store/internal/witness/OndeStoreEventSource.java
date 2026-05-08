@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.witness;
+
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.producer.ProducerContext;
 import io.onde.verify.gen.EventSource;

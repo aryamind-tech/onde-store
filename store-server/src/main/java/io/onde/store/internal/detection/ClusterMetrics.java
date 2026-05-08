@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.detection;
+
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -20,8 +21,8 @@ import java.util.function.IntSupplier;
 
 /**
  * Cluster-level gauges for prompt 02.07's three-active-node deployment. Bound to a single {@link
- * MultiBackupStatus} instance so each metric reflects the current state of the
- * manager's per-backup map.
+ * MultiBackupStatus} instance so each metric reflects the current state of the manager's per-backup
+ * map.
  *
  * <ul>
  *   <li>{@code onde.cluster.healthy_backup_count} — count of backups whose {@link
@@ -39,8 +40,7 @@ public final class ClusterMetrics {
 
     private ClusterMetrics() {}
 
-    public static void register(
-            MeterRegistry registry, String nodeId, MultiBackupStatus manager) {
+    public static void register(MeterRegistry registry, String nodeId, MultiBackupStatus manager) {
         Objects.requireNonNull(registry, "registry");
         Objects.requireNonNull(nodeId, "nodeId");
         Objects.requireNonNull(manager, "manager");

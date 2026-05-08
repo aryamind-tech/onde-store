@@ -13,6 +13,8 @@ package io.onde.store.segment;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import io.onde.store.internal.segment.CorruptedSegmentException;
+import io.onde.store.internal.segment.SegmentHeader;
 import java.io.IOException;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
@@ -22,8 +24,6 @@ import java.nio.file.StandardOpenOption;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.segment.CorruptedSegmentException;
-import io.onde.store.internal.segment.SegmentHeader;
 class SegmentHeaderTest {
 
     @Test

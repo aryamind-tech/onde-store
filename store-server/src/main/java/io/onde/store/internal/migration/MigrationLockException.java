@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.migration;
+
 /**
  * Thrown when a migration cannot start because another migration is already in flight for the same
  * producer (T15, prompt 04.05). Surfaced via the {@code Migrate} stream as a {@code

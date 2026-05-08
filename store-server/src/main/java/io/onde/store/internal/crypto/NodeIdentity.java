@@ -9,8 +9,10 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.crypto;
+
 import io.onde.protocol.crypto.KeyFingerprint;
 import io.onde.sdk.EventSigner;
+import io.onde.store.crypto.KeyManager;
 import io.onde.verify.crypto.SignatureVerifier;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -22,7 +24,6 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Supplier;
 
-import io.onde.store.crypto.KeyManager;
 /**
  * Per-node ECDSA P-256 identity (T28). Loaded once at process startup from a configurable file path
  * — typically {@code ~/.onde/node.key} for the encrypted private key plus {@code

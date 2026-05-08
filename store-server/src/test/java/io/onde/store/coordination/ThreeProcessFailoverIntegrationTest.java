@@ -25,6 +25,8 @@ import io.onde.store.BackupNodeServer;
 import io.onde.store.OndeNodeServer;
 import io.onde.store.OndeNodeServerConfig;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.coordination.BackupPromoter;
+import io.onde.store.internal.coordination.EtcdCoordinator;
 import io.onde.store.internal.detection.HeartbeatService;
 import io.onde.store.internal.detection.PhiAccrualDetector;
 import io.onde.store.replication.ReplicationStreamClient;
@@ -42,8 +44,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
-import io.onde.store.internal.coordination.BackupPromoter;
-import io.onde.store.internal.coordination.EtcdCoordinator;
 /**
  * Three-process failover integration test (T6 §11.1, invariant I4 — no double primary per shard).
  * Spins up a real etcd in a Testcontainer, plus a primary {@link OndeNodeServer} and backup {@link

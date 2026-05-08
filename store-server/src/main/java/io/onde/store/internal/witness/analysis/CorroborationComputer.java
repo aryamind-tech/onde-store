@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.witness.analysis;
+
 import io.onde.protocol.event.OndeEvent;
 import io.onde.verify.spec.CorroborationAnalysis;
 import io.onde.verify.spec.CorroborationConfidence;

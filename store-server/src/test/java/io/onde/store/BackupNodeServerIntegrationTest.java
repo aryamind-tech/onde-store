@@ -25,6 +25,7 @@ import io.onde.protocol.time.HybridLogicalClock;
 import io.onde.store.crypto.KeyManager;
 import io.onde.store.health.DiskSpaceGuard;
 import io.onde.store.health.NodeHealthState;
+import io.onde.store.internal.BackupNodeServiceImpl;
 import io.onde.store.producer.ProducerContext;
 import io.onde.store.replication.ReplicationStreamClient;
 import java.io.IOException;
@@ -42,7 +43,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.BackupNodeServiceImpl;
 /**
  * Backup-side operational-guard integration tests (prompt 02.10, deferred from 02.10 ⇒ 02.10c).
  * Mirrors the scenarios from {@code TwoNodeReplicationIntegrationTest} and {@code

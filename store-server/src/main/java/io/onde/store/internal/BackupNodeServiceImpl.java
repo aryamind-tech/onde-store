@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal;
+
 import com.google.protobuf.ByteString;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
@@ -25,20 +26,20 @@ import io.onde.protocol.event.OndeEvent;
 import io.onde.protocol.producer.ReplicationException;
 import io.onde.protocol.producer.WriteResult;
 import io.onde.protocol.time.HybridLogicalClock;
+import io.onde.store.BackupNodeServer;
 import io.onde.store.health.DiskFullException;
 import io.onde.store.health.DiskSpaceGuard;
 import io.onde.store.health.NodeHealthState;
 import io.onde.store.health.NodeNotWritableException;
-import io.onde.store.producer.ProducerContext;
 import io.onde.store.internal.read.PullHandler;
 import io.onde.store.internal.replication.MultiBackupReplicationManager;
+import io.onde.store.producer.ProducerContext;
 import io.onde.store.replication.WriteUnavailableException;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.onde.store.BackupNodeServer;
 /**
  * Backup-side gRPC service. Implements only {@code replicate} and {@code heartbeat}; rejects
  * client-facing {@code append} and {@code pull} with {@link Status#UNAVAILABLE} as required by T6

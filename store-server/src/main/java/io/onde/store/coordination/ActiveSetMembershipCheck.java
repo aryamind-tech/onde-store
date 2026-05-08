@@ -10,12 +10,12 @@
  */
 package io.onde.store.coordination;
 
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.ActiveSetManager;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
-import io.onde.store.internal.coordination.ActiveSet;
-import io.onde.store.internal.coordination.ActiveSetManager;
 /**
  * Self-fencing helper for prompt 02.07b. A node returning to the cluster after a crash MUST verify
  * that it is still in the etcd active set before resuming any traffic — otherwise it could rejoin

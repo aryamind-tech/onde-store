@@ -16,16 +16,14 @@ import java.util.List;
 /**
  * Read-only view over the on-disk segment files for a single producer/shard.
  *
- * <p>Public-API surface returned from {@link
- * io.onde.store.producer.ProducerContext#segments()}. Hides the mutable
- * {@code SegmentManager} implementation (which lives under
- * {@code io.onde.store.internal.segment}) from external callers — embedders
- * see only the queries they need to read closed segments back, never the
- * segment-rotation / fsync / truncation machinery.
+ * <p>Public-API surface returned from {@link io.onde.store.producer.ProducerContext#segments()}.
+ * Hides the mutable {@code SegmentManager} implementation (which lives under {@code
+ * io.onde.store.internal.segment}) from external callers — embedders see only the queries they need
+ * to read closed segments back, never the segment-rotation / fsync / truncation machinery.
  *
- * <p>Resolution per PO.03 (D6 public-vs-internal classification): refactored
- * out of {@code SegmentManager} so the previously-public {@code segments()}
- * getter no longer leaks an implementation type.
+ * <p>Resolution per PO.03 (D6 public-vs-internal classification): refactored out of {@code
+ * SegmentManager} so the previously-public {@code segments()} getter no longer leaks an
+ * implementation type.
  */
 public interface SegmentDirectory {
 
