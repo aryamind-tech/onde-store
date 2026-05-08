@@ -9,6 +9,7 @@
  * file, via any medium, is strictly prohibited.
  */
 package io.onde.store.internal.segment;
+
 import com.google.protobuf.ByteString;
 import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.event.EventHash;
@@ -18,6 +19,9 @@ import io.onde.store.cas.proto.SegmentMetaEntry;
 import io.onde.store.cas.proto.SegmentMetadata;
 import io.onde.store.internal.merkle.SegmentMerkleTree;
 import io.onde.store.internal.segment.SegmentRotationManager.Trigger;
+import io.onde.store.segment.CorruptionListener;
+import io.onde.store.segment.OndeSegment;
+import io.onde.store.segment.SegmentFullException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,12 +32,8 @@ import java.util.List;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentSkipListMap;
 
-import io.onde.store.segment.CorruptionListener;
-import io.onde.store.segment.OndeSegment;
-import io.onde.store.segment.SegmentFullException;
 /**
  * Owns the chain of {@link OndeSegment} files for one producer/shard. Rotates onto a fresh segment
  * when the active one signals {@link SegmentFullException} on append, and persists the segment list
@@ -78,15 +78,25 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
     private final long segmentSize;
     private final Path dataDir;
     private final CorruptionListener corruptionListener;
+
     /**
      * Decides when to rotate based on D43 triggers (UTC hour-of-day, soft byte cap). Independent of
      * {@link SegmentFullException}, which is the hard file-capacity bound. Immutable, thread-safe,
      * pure decision logic — see {@link SegmentRotationManager}.
      */
     private final SegmentRotationManager rotationManager;
+
     /**
-     * 32-byte zero sentinel — the "parent root" slot for the very first segment in a producer chain.
-     * Mirrors the proto3 default for {@code SegmentRotation.parent_segment_root} so chain
+     * Strategy for emitting the SegmentRotation lifecycle event on each rotation. Defaults to
+     * {@link SegmentRotationEmitter#NO_OP}; ProducerContext installs a real emitter via {@link
+     * #setRotationEmitter(SegmentRotationEmitter)} immediately after open. Single-writer invariant:
+     * must be set before any thread calls {@link #append(byte[])}.
+     */
+    private SegmentRotationEmitter rotationEmitter = SegmentRotationEmitter.NO_OP;
+
+    /**
+     * 32-byte zero sentinel — the "parent root" slot for the very first segment in a producer
+     * chain. Mirrors the proto3 default for {@code SegmentRotation.parent_segment_root} so chain
      * verification is unambiguous: bytes match exactly between producer-side persistence and the
      * lifecycle-event payload.
      */
@@ -105,10 +115,11 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
 
     private long activeSegmentId;
     private long activeEventCount;
+
     /**
      * Wall-clock millis when the active segment was created (or recovered from disk). Updated on
-     * every {@link #rotate(Trigger)} so the D43 time-based trigger and the persisted
-     * {@code SegmentMetadata.created_at} both stay accurate.
+     * every {@link #rotate(Trigger)} so the D43 time-based trigger and the persisted {@code
+     * SegmentMetadata.created_at} both stay accurate.
      *
      * <p>(Previously {@code final} — that left every closed-segment metadata record after the first
      * rotation using the original segment's createdAt. Existing tests asserted only {@code > 0} so
@@ -116,16 +127,19 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
      * tracked correctly now.)
      */
     private long activeCreatedAt;
+
     /** Reason the most recent rotation fired; {@code null} until the first rotation. */
     private Trigger lastRotationTrigger;
+
     /**
      * D43 per-segment Merkle tree. Replaced on every rotation: the old tree is sealed (persisting
      * its nodes to {@code cf_merkle_nodes} and root to {@code cf_segments.merkle_root +
-     * cf_segment_meta}) and a fresh empty tree is opened for the new active segment. May be
-     * {@code null} when no leaves have been fed yet — callers using {@link #append(byte[])} (no
-     * leaf hash) leave the tree empty for that segment, which means seal-on-rotate is skipped.
+     * cf_segment_meta}) and a fresh empty tree is opened for the new active segment. May be {@code
+     * null} when no leaves have been fed yet — callers using {@link #append(byte[])} (no leaf hash)
+     * leave the tree empty for that segment, which means seal-on-rotate is skipped.
      */
     private SegmentMerkleTree activeTree;
+
     /**
      * D43.2 R3 anchor — the sealed Merkle root of the previous segment, or {@link #ZERO_ROOT} for
      * the very first segment. Updated on rotation after the previous tree is sealed. Surfaced for
@@ -133,6 +147,7 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
      * restart by reading {@code cf_segment_meta} for the highest closed segment.
      */
     private byte[] parentSegmentRoot;
+
     private boolean closed;
 
     private SegmentManager(
@@ -160,8 +175,7 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
         this.activeCreatedAt = activeCreatedAt;
         this.corruptionListener =
                 corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
-        this.rotationManager =
-                rotationManager == null ? defaultRotationManager() : rotationManager;
+        this.rotationManager = rotationManager == null ? defaultRotationManager() : rotationManager;
         this.parentSegmentRoot = parentSegmentRoot != null ? parentSegmentRoot : ZERO_ROOT;
         this.activeTree = activeTree;
     }
@@ -203,9 +217,9 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
 
     /**
      * Variant accepting a {@link SegmentRotationManager} that drives D43 time-based / soft-size-cap
-     * rotation in addition to the file-capacity-driven rotation triggered by
-     * {@link SegmentFullException}. Pass {@code null} to use the defaults
-     * (00:00 UTC, 128 MiB) — equivalent to the no-arg overload.
+     * rotation in addition to the file-capacity-driven rotation triggered by {@link
+     * SegmentFullException}. Pass {@code null} to use the defaults (00:00 UTC, 128 MiB) —
+     * equivalent to the no-arg overload.
      */
     public static SegmentManager open(
             Path dataDir,
@@ -279,10 +293,11 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
         byte[] recoveredParentRoot = ZERO_ROOT;
         if (existing.size() >= 2) {
             long prevId = existing.get(existing.size() - 2).getSegmentId();
-            recoveredParentRoot = cas.getSegmentMetaEntry(producerId, shardId, prevId)
-                    .map(e -> e.getSegmentRoot().toByteArray())
-                    .filter(b -> b.length == EventHash.LENGTH)
-                    .orElse(ZERO_ROOT);
+            recoveredParentRoot =
+                    cas.getSegmentMetaEntry(producerId, shardId, prevId)
+                            .map(e -> e.getSegmentRoot().toByteArray())
+                            .filter(b -> b.length == EventHash.LENGTH)
+                            .orElse(ZERO_ROOT);
         }
         // D43.4 / F-7: replay the active segment's events into a fresh tree so its in-memory
         // Merkle state is byte-identical to pre-restart. O(N) over the active segment's leaves.
@@ -345,12 +360,12 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
 
     /**
      * Append {@code eventBytes} AND, when {@code eventHash} is non-null, register that hash as a
-     * Merkle leaf for the active segment. This is the D43-aware producer entrypoint —
-     * {@link io.onde.store.producer.ProducerContext} should always pass the event's 32-byte hash
-     * (computed during {@link io.onde.protocol.chain.HashComputer#preimage} signing) so the per-
-     * segment Merkle tree is fed and can be sealed at rotation time. Passing {@code null} preserves
-     * the legacy behaviour of {@link #append(byte[])} for callers that don't yet have a hash
-     * (existing tests, recovery fixtures).
+     * Merkle leaf for the active segment. This is the D43-aware producer entrypoint — {@link
+     * io.onde.store.producer.ProducerContext} should always pass the event's 32-byte hash (computed
+     * during {@link io.onde.protocol.chain.HashComputer#preimage} signing) so the per- segment
+     * Merkle tree is fed and can be sealed at rotation time. Passing {@code null} preserves the
+     * legacy behaviour of {@link #append(byte[])} for callers that don't yet have a hash (existing
+     * tests, recovery fixtures).
      */
     public long appendWithLeaf(byte[] eventBytes, byte[] eventHash) throws IOException {
         ensureOpen();
@@ -358,10 +373,17 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
         // event lands on the post-rotation segment. SegmentFullException-driven rotation below
         // remains the file-level capacity bound.
         Trigger trigger =
-                rotationManager.shouldRotate(
-                        active.size(), Instant.ofEpochMilli(activeCreatedAt));
+                rotationManager.shouldRotate(active.size(), Instant.ofEpochMilli(activeCreatedAt));
         if (trigger != Trigger.NONE) {
             rotate(trigger);
+            // When the caller is chain-linkage-aware (eventHash != null) AND rotation emitted a
+            // lifecycle event, the head has advanced; the caller's preimage is stale. Surface that
+            // explicitly so the caller can re-read the head and recompute. Legacy callers
+            // (eventHash
+            // null, NO_OP emitter) keep the transparent rotate-and-append semantic.
+            if (eventHash != null && rotationEmitter != SegmentRotationEmitter.NO_OP) {
+                throw new SegmentRotationOccurredException(trigger);
+            }
         }
         try {
             long offset = active.append(eventBytes);
@@ -372,6 +394,12 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
             return offset;
         } catch (SegmentFullException firstFail) {
             rotate(Trigger.SIZE_BASED);
+            // Same chain-linkage rule: if the rotation emitted a lifecycle event, abort and let
+            // the caller retry against the new head rather than appending the event with a stale
+            // parent_hash.
+            if (eventHash != null && rotationEmitter != SegmentRotationEmitter.NO_OP) {
+                throw new SegmentRotationOccurredException(Trigger.SIZE_BASED);
+            }
             try {
                 long offset = active.append(eventBytes);
                 activeEventCount++;
@@ -437,11 +465,22 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
 
     /**
      * Reason the most recent rotation fired, or {@code null} if no rotation has occurred during
-     * this {@code SegmentManager}'s lifetime. Used by the lifecycle-event emission path to attribute
-     * the rotation cause; callers must observe it from the writer thread (single-writer invariant).
+     * this {@code SegmentManager}'s lifetime. Used by the lifecycle-event emission path to
+     * attribute the rotation cause; callers must observe it from the writer thread (single-writer
+     * invariant).
      */
     public Trigger lastRotationTrigger() {
         return lastRotationTrigger;
+    }
+
+    /**
+     * Install the lifecycle-event emitter that signs and publishes a {@code SegmentRotation} event
+     * at every rotation. Must be called once, before the first append, by the producer that owns
+     * this {@code SegmentManager}. Single-writer invariant — not thread-safe with concurrent
+     * appends.
+     */
+    public void setRotationEmitter(SegmentRotationEmitter emitter) {
+        this.rotationEmitter = emitter == null ? SegmentRotationEmitter.NO_OP : emitter;
     }
 
     /**
@@ -454,19 +493,19 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
     }
 
     /**
-     * Number of leaves currently fed into the active segment's Merkle tree. Equals
-     * {@link #activeEventCount()} when the producer always uses
-     * {@link #appendWithLeaf(byte[], byte[])}; may be less if some appends used the legacy hash-less
-     * {@link #append(byte[])} entrypoint. {@code 0} when the tree has not yet received any leaves.
+     * Number of leaves currently fed into the active segment's Merkle tree. Equals {@link
+     * #activeEventCount()} when the producer always uses {@link #appendWithLeaf(byte[], byte[])};
+     * may be less if some appends used the legacy hash-less {@link #append(byte[])} entrypoint.
+     * {@code 0} when the tree has not yet received any leaves.
      */
     public long activeMerkleLeafCount() {
         return activeTree == null ? 0L : activeTree.leafCount();
     }
 
     /**
-     * Read-only snapshot of the active segment's current Merkle root, or {@code null} when the
-     * tree is empty. Useful for in-flight verification and tests; the persisted root is only
-     * written on rotation via {@link SegmentMerkleTree#seal(CasStore)}.
+     * Read-only snapshot of the active segment's current Merkle root, or {@code null} when the tree
+     * is empty. Useful for in-flight verification and tests; the persisted root is only written on
+     * rotation via {@link SegmentMerkleTree#seal(CasStore)}.
      */
     public byte[] activeMerkleRootSnapshot() {
         return activeTree == null ? null : activeTree.currentRoot();
@@ -587,6 +626,7 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
         this.lastRotationTrigger = trigger;
         // D43.2 R3: parent_segment_root for the NEW segment's lifecycle event is the sealed root
         // of the just-closed segment (or ZERO_ROOT if the closed segment had no leaves).
+        byte[] sealedSegmentParentRoot = this.parentSegmentRoot;
         this.parentSegmentRoot = sealedRoot;
         this.activeTree = new SegmentMerkleTree(producerId, shardId, nextId);
         // The "active" record gets closed_at = 0 to signal "still open".
@@ -599,6 +639,48 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
                         .setClosedAt(0L)
                         .build();
         cas.putSegmentMetadata(producerId, shardId, nextId, openMd);
+
+        // Q-LE-2: emit the SegmentRotation lifecycle event INLINE — directly to the new segment,
+        // bypassing append() to suppress recursive rotation evaluation. Q-LE-3: lifecycle event
+        // becomes leaf 0 of the new tree with parent_hash linking back to the prior segment's last
+        // event (the emitter reads cas.getHead and CAS-publishes the new chain head).
+        // The emitter describes the JUST-SEALED segment (sealedSegmentId, sealedRoot,
+        // sealedSegmentParentRoot, sealedLeafCount); the lifecycle event itself lives in segment
+        // {@code nextId} as a chain commitment of the seal.
+        SegmentRotationEmitter.EmittedRotationEvent emitted =
+                rotationEmitter.emit(
+                        new SegmentRotationEmitter.RotationContext(
+                                activeSegmentIdSnapshotForEmit(nextId),
+                                sealedRoot,
+                                sealedSegmentParentRoot,
+                                sealedLeafCount,
+                                trigger));
+        if (emitted != null) {
+            // Append directly to the new segment (NOT via SegmentManager.append — would re-check
+            // rotation). Single-writer invariant: only the rotating thread is here.
+            try {
+                next.append(emitted.encoded());
+            } catch (SegmentFullException impossiblyHuge) {
+                // Lifecycle event would not fit in a fresh segment — extremely unlikely (the
+                // event is small), but surface as IOException rather than corrupting state.
+                throw new IOException(
+                        "SegmentRotation lifecycle event ("
+                                + emitted.encoded().length
+                                + " bytes) does not fit in a fresh segment of "
+                                + segmentSize
+                                + " bytes",
+                        impossiblyHuge);
+            }
+            this.activeEventCount = 1L;
+            if (activeTree != null) {
+                activeTree.appendLeaf(emitted.eventHash());
+            }
+        }
+    }
+
+    /** Returns the id of the segment that was just sealed (the prior active segment id). */
+    private long activeSegmentIdSnapshotForEmit(long currentNewId) {
+        return currentNewId - 1L;
     }
 
     /** Update the cf_segments record for the currently-active segment. */

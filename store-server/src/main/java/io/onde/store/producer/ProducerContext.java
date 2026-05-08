@@ -10,12 +10,16 @@
  */
 package io.onde.store.producer;
 
+import com.google.protobuf.ByteString;
 import io.onde.protocol.chain.HashComputer;
 import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.compromise.KeyCompromiseProducerId;
 import io.onde.protocol.crypto.KeyFingerprint;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
+import io.onde.protocol.lifecycle.LifecycleSchemaHashes;
+import io.onde.protocol.lifecycle.proto.RotationTrigger;
+import io.onde.protocol.lifecycle.proto.SegmentRotation;
 import io.onde.protocol.producer.FsyncMode;
 import io.onde.protocol.producer.ReplicationException;
 import io.onde.protocol.producer.WriteResult;
@@ -25,10 +29,13 @@ import io.onde.protocol.time.HybridLogicalClock;
 import io.onde.sdk.EventSigner;
 import io.onde.store.cas.CasStore;
 import io.onde.store.compromise.KeyCompromiseRegistry;
+import io.onde.store.internal.segment.SegmentManager;
+import io.onde.store.internal.segment.SegmentRotationEmitter;
+import io.onde.store.internal.segment.SegmentRotationManager;
+import io.onde.store.internal.segment.SegmentRotationOccurredException;
 import io.onde.store.schema.SchemaRegistry;
 import io.onde.store.segment.CorruptionListener;
 import io.onde.store.segment.OndeSegment;
-import io.onde.store.internal.segment.SegmentManager;
 import io.onde.store.tag.TagRegistry;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -286,21 +293,28 @@ public final class ProducerContext implements AutoCloseable {
         byte[] schemaHash = new byte[EventHash.LENGTH]; // placeholder — schema registry lands later
         byte[] producerKeyFingerprint = KeyFingerprint.fingerprint(keyPair.getPublic());
 
-        return new ProducerContext(
-                producerId,
-                shardId,
-                segments,
-                cas,
-                clock,
-                signer,
-                schemaHash,
-                producerKeyFingerprint,
-                fsyncMode,
-                batchSize,
-                dataDir,
-                segmentSize,
-                keyPair,
-                listener);
+        ProducerContext ctx =
+                new ProducerContext(
+                        producerId,
+                        shardId,
+                        segments,
+                        cas,
+                        clock,
+                        signer,
+                        schemaHash,
+                        producerKeyFingerprint,
+                        fsyncMode,
+                        batchSize,
+                        dataDir,
+                        segmentSize,
+                        keyPair,
+                        listener);
+        // D43 / Q-LE-2: install the SegmentRotation lifecycle-event emitter. The emitter signs and
+        // CAS-publishes a SegmentRotation event at every rotation; it runs INLINE inside
+        // SegmentManager.rotate, so the lifecycle event becomes leaf 0 of the new segment with
+        // parent_hash linking back to the prior segment's last event.
+        segments.setRotationEmitter(ctx::emitSegmentRotationEvent);
+        return ctx;
     }
 
     /**
@@ -475,7 +489,18 @@ public final class ProducerContext implements AutoCloseable {
             }
             byte[] encoded = OndeEventCodec.encode(event);
             // D43: feed the leaf so the follower's per-segment Merkle tree mirrors the primary's.
-            segments.appendWithLeaf(encoded, event.hash().toByteArray());
+            // On the follower, the rotation emitter is NO_OP (lifecycle events arrive via
+            // replication, not local emission), so SegmentRotationOccurredException cannot be
+            // thrown here — but if a future change installs a follower-side emitter, the retry
+            // loop preserves correctness: skip this event and let the caller re-deliver.
+            try {
+                segments.appendWithLeaf(encoded, event.hash().toByteArray());
+            } catch (SegmentRotationOccurredException rotated) {
+                throw new ReplicationException(
+                        "follower-side rotation emitted a lifecycle event during replication "
+                                + "receive — replication path expects NO_OP emitter on followers. "
+                                + "Configuration error or unintended follower-side emission.");
+            }
             if (!cas.compareAndSwap(headKey, currentHead, event.hash())) {
                 throw new ReplicationException(
                         "follower CAS swap failed for event "
@@ -534,7 +559,13 @@ public final class ProducerContext implements AutoCloseable {
             // events (CAS-loop losers) also get added — the per-segment Merkle root is the
             // physical-layer commitment over EVERY record present in the segment file. Chain-level
             // canonicality is authenticated separately by parent_hash chaining, not by the tree.
-            segments.appendWithLeaf(encoded, newHash.toByteArray());
+            try {
+                segments.appendWithLeaf(encoded, newHash.toByteArray());
+            } catch (SegmentRotationOccurredException rotated) {
+                // Rotation fired and emitted a lifecycle event; head has advanced. Recompute the
+                // preimage against the new head so this event chains off the lifecycle event.
+                continue;
+            }
             if (cas.compareAndSwap(headKey, currentHead, newHash)) {
                 applyFsyncPolicy();
                 return event;
@@ -544,6 +575,74 @@ public final class ProducerContext implements AutoCloseable {
             // the segment; future readers skip orphans because the chain
             // walk follows hashes, not file offsets.
         }
+    }
+
+    /**
+     * D43 / Q-LE-1/2/3 — produce a signed {@link SegmentRotation} lifecycle event committing the
+     * just-sealed segment. Called inline by {@link SegmentManager#rotate} from the writer thread,
+     * so single-writer invariants hold; CAS-publishing the new chain head here is safe.
+     *
+     * <p>Payload describes the JUST-SEALED segment ({@code segment_index} = sealed id, {@code
+     * segment_root} / {@code leaf_count} = sealed tree's root + count, {@code parent_segment_root}
+     * = root of the segment before that). The event itself lives as leaf 0 of the NEW segment, with
+     * {@code parent_hash} linking back to the prior segment's last event so chain continuity is
+     * preserved across the segment boundary.
+     */
+    private SegmentRotationEmitter.EmittedRotationEvent emitSegmentRotationEvent(
+            SegmentRotationEmitter.RotationContext rotCtx) {
+        long hlc = clock.now();
+        SegmentRotation payload =
+                SegmentRotation.newBuilder()
+                        .setSegmentIndex(rotCtx.sealedSegmentId())
+                        .setSegmentRoot(ByteString.copyFrom(rotCtx.sealedSegmentRoot()))
+                        .setParentSegmentRoot(ByteString.copyFrom(rotCtx.parentSegmentRoot()))
+                        .setLeafCount(rotCtx.sealedLeafCount())
+                        .setRotationHlc(hlc)
+                        .setTrigger(mapRotationTrigger(rotCtx.trigger()))
+                        .build();
+        byte[] payloadBytes = payload.toByteArray();
+        EventHash currentHead = cas.getHead(producerId, shardId);
+        byte[] preimage =
+                HashComputer.preimage(
+                        currentHead,
+                        hlc,
+                        LifecycleSchemaHashes.SEGMENT_ROTATION,
+                        producerKeyFingerprint,
+                        payloadBytes,
+                        List.of());
+        EventHash newHash = new EventHash(sha256(preimage));
+        byte[] signature = signer.sign(preimage);
+        OndeEvent event =
+                new OndeEvent(
+                        newHash,
+                        currentHead,
+                        hlc,
+                        LifecycleSchemaHashes.SEGMENT_ROTATION,
+                        producerKeyFingerprint,
+                        payloadBytes,
+                        signature,
+                        List.of());
+        byte[] encoded = OndeEventCodec.encode(event);
+        // Single-writer invariant: only the rotating thread (= the producer's write thread) is
+        // here. CAS shouldn't fail. If it does, surface loudly — silent skip would corrupt the
+        // chain because the lifecycle event would land in the segment without head update.
+        if (!cas.compareAndSwap(headKey, currentHead, newHash)) {
+            throw new IllegalStateException(
+                    "CAS lost during SegmentRotation lifecycle event emission for "
+                            + producerId
+                            + "/"
+                            + shardId
+                            + " — concurrent head mutation violates single-writer invariant");
+        }
+        return new SegmentRotationEmitter.EmittedRotationEvent(encoded, newHash.toByteArray());
+    }
+
+    private static RotationTrigger mapRotationTrigger(SegmentRotationManager.Trigger t) {
+        return switch (t) {
+            case TIME_BASED -> RotationTrigger.TIME_BASED;
+            case SIZE_BASED -> RotationTrigger.SIZE_BASED;
+            case NONE -> RotationTrigger.ROTATION_TRIGGER_UNSPECIFIED;
+        };
     }
 
     /** Honour the configured {@link FsyncMode} after a successful CAS commit. */
@@ -632,8 +731,8 @@ public final class ProducerContext implements AutoCloseable {
 
     /**
      * Read-only segment directory — exposed for diagnostics and tests that need to enumerate the
-     * closed-segment list. The implementation type is internal; callers see only the
-     * {@link io.onde.store.segment.SegmentDirectory} contract.
+     * closed-segment list. The implementation type is internal; callers see only the {@link
+     * io.onde.store.segment.SegmentDirectory} contract.
      */
     public io.onde.store.segment.SegmentDirectory segments() {
         return segments;

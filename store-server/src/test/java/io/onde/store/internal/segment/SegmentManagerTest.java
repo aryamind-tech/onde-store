@@ -26,11 +26,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.Arrays;
-import java.util.Optional;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,8 +40,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import io.onde.store.internal.segment.SegmentHeader;
-import io.onde.store.internal.segment.SegmentManager;
 class SegmentManagerTest {
 
     private static final String PRODUCER = "payments";
@@ -206,8 +203,8 @@ class SegmentManagerTest {
      */
     /**
      * D43.4: producer killed mid-segment, restart must rebuild the Merkle tree byte-identically
-     * from the on-disk event log. Drives a small batch of real OndeEvents through
-     * {@link SegmentManager#appendWithLeaf}, captures the active tree's root + leaf count, closes
+     * from the on-disk event log. Drives a small batch of real OndeEvents through {@link
+     * SegmentManager#appendWithLeaf}, captures the active tree's root + leaf count, closes
      * (simulating crash), reopens, and verifies the recovered tree matches exactly.
      */
     @Test
@@ -225,8 +222,13 @@ class SegmentManagerTest {
         try (CasStore cas = new CasStore(casDir);
                 SegmentManager mgr =
                         SegmentManager.open(
-                                segDir, PRODUCER, SHARD, fileCapacity, cas,
-                                CorruptionListener.NONE, rm)) {
+                                segDir,
+                                PRODUCER,
+                                SHARD,
+                                fileCapacity,
+                                cas,
+                                CorruptionListener.NONE,
+                                rm)) {
             for (OndeEvent ev : events) {
                 mgr.appendWithLeaf(OndeEventCodec.encode(ev), ev.hash().toByteArray());
             }
@@ -241,8 +243,13 @@ class SegmentManagerTest {
         try (CasStore cas = new CasStore(casDir);
                 SegmentManager mgr =
                         SegmentManager.open(
-                                segDir, PRODUCER, SHARD, fileCapacity, cas,
-                                CorruptionListener.NONE, rm)) {
+                                segDir,
+                                PRODUCER,
+                                SHARD,
+                                fileCapacity,
+                                cas,
+                                CorruptionListener.NONE,
+                                rm)) {
             assertThat(mgr.activeMerkleLeafCount())
                     .as("D43.4 — leaf count must match pre-restart")
                     .isEqualTo(leafCountBefore);
@@ -254,8 +261,8 @@ class SegmentManagerTest {
 
     /**
      * On rotation, cf_segment_meta receives the {root, leaf_count} entry for the just-sealed
-     * segment, and parent_segment_root advances to that root for the new active segment. Drives
-     * one D43-soft-cap rotation with real OndeEvents to exercise the seal+persist path end-to-end.
+     * segment, and parent_segment_root advances to that root for the new active segment. Drives one
+     * D43-soft-cap rotation with real OndeEvents to exercise the seal+persist path end-to-end.
      */
     @Test
     void d43RotationSealsAndPersistsSegmentMeta(@TempDir Path tmp) throws IOException {
@@ -267,8 +274,13 @@ class SegmentManagerTest {
         try (CasStore cas = new CasStore(tmp.resolve("cas"));
                 SegmentManager mgr =
                         SegmentManager.open(
-                                segDir, PRODUCER, SHARD, fileCapacity, cas,
-                                CorruptionListener.NONE, rm)) {
+                                segDir,
+                                PRODUCER,
+                                SHARD,
+                                fileCapacity,
+                                cas,
+                                CorruptionListener.NONE,
+                                rm)) {
             assertThat(mgr.parentSegmentRoot()).containsOnly((byte) 0);
             // Drive enough events past 1 MiB to fire the soft-cap trigger (~ 270 × 4 KiB events).
             byte[] kib = new byte[4096];
@@ -325,8 +337,8 @@ class SegmentManagerTest {
     }
 
     /**
-     * D43 size-based trigger: when the soft byte cap (segmentMaxBytes on
-     * {@link SegmentRotationManager}) is exceeded, rotation fires BEFORE the file-capacity-driven
+     * D43 size-based trigger: when the soft byte cap (segmentMaxBytes on {@link
+     * SegmentRotationManager}) is exceeded, rotation fires BEFORE the file-capacity-driven
      * SegmentFullException. Uses a 4 MiB file capacity (well above the 1 MiB soft cap) so the
      * file-bound trigger cannot fire first.
      */
@@ -334,13 +346,18 @@ class SegmentManagerTest {
     void d43SoftSizeCapTriggersRotation(@TempDir Path tmp) throws IOException {
         Path segDir = tmp.resolve("segs");
         long fileCapacity = 4L * 1024 * 1024; // 4 MiB
-        long softCap = 1_048_577L;            // 1 MiB + 1, smallest legal value above MIN
+        long softCap = 1_048_577L; // 1 MiB + 1, smallest legal value above MIN
         SegmentRotationManager rm = new SegmentRotationManager(0, softCap);
         try (CasStore cas = new CasStore(tmp.resolve("cas"));
                 SegmentManager mgr =
                         SegmentManager.open(
-                                segDir, PRODUCER, SHARD, fileCapacity, cas,
-                                CorruptionListener.NONE, rm)) {
+                                segDir,
+                                PRODUCER,
+                                SHARD,
+                                fileCapacity,
+                                cas,
+                                CorruptionListener.NONE,
+                                rm)) {
             byte[] kib = new byte[4096];
             // 256 KiB-payload events ≈ 1 MiB; need > 1 MiB+1 to fire. Drive 300 to be comfortably
             // over.
@@ -365,17 +382,25 @@ class SegmentManagerTest {
     void d43TimeBasedTriggerRotates(@TempDir Path tmp) throws IOException {
         Path segDir = tmp.resolve("segs");
         long fileCapacity = 4L * 1024 * 1024; // never reached
-        long softCap = 134_217_728L;          // 128 MiB — never reached
+        long softCap = 134_217_728L; // 128 MiB — never reached
         // Pin clock to tomorrow at 00:01 UTC; rotation hour = 00 → today's rotation moment is
         // tomorrow at 00:00, which is after the segment's real-time creation moment.
-        Instant fakeNow = Instant.now().plus(Duration.ofDays(1)).truncatedTo(java.time.temporal.ChronoUnit.HOURS);
+        Instant fakeNow =
+                Instant.now()
+                        .plus(Duration.ofDays(1))
+                        .truncatedTo(java.time.temporal.ChronoUnit.HOURS);
         Clock fixed = Clock.fixed(fakeNow, ZoneOffset.UTC);
         SegmentRotationManager rm = new SegmentRotationManager(0, softCap, fixed);
         try (CasStore cas = new CasStore(tmp.resolve("cas"));
                 SegmentManager mgr =
                         SegmentManager.open(
-                                segDir, PRODUCER, SHARD, fileCapacity, cas,
-                                CorruptionListener.NONE, rm)) {
+                                segDir,
+                                PRODUCER,
+                                SHARD,
+                                fileCapacity,
+                                cas,
+                                CorruptionListener.NONE,
+                                rm)) {
             mgr.append(payload(0));
             assertThat(mgr.closedSegmentCount())
                     .as("D43 time-of-day trigger should fire on first post-moment append")
@@ -385,11 +410,11 @@ class SegmentManagerTest {
     }
 
     /**
-     * Regression: pre-D43 the {@code activeCreatedAt} field on {@link SegmentManager} was
-     * {@code final}, so every closed-segment metadata record after the first rotation carried the
-     * ORIGINAL segment's createdAt. D43 needs an accurate per-segment timestamp, so the field is
-     * now updated on rotate. This test ensures the value is fresh — i.e. the second closed
-     * segment's createdAt is strictly later than the first's.
+     * Regression: pre-D43 the {@code activeCreatedAt} field on {@link SegmentManager} was {@code
+     * final}, so every closed-segment metadata record after the first rotation carried the ORIGINAL
+     * segment's createdAt. D43 needs an accurate per-segment timestamp, so the field is now updated
+     * on rotate. This test ensures the value is fresh — i.e. the second closed segment's createdAt
+     * is strictly later than the first's.
      */
     @Test
     void closedSegmentCreatedAtIsPerSegmentNotInherited(@TempDir Path tmp) throws Exception {
@@ -405,7 +430,9 @@ class SegmentManagerTest {
                 }
             }
             List<SegmentMetadata> mds = cas.listSegments(PRODUCER, SHARD);
-            assertThat(mds.size()).as("expect at least 2 closed + 1 active").isGreaterThanOrEqualTo(2);
+            assertThat(mds.size())
+                    .as("expect at least 2 closed + 1 active")
+                    .isGreaterThanOrEqualTo(2);
             for (int i = 1; i < mds.size(); i++) {
                 long prev = mds.get(i - 1).getCreatedAt();
                 long curr = mds.get(i).getCreatedAt();

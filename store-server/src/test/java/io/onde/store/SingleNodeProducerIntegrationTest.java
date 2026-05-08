@@ -17,6 +17,9 @@ import io.onde.protocol.chain.HashComputer;
 import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
+import io.onde.protocol.lifecycle.LifecycleSchemaHashes;
+import io.onde.protocol.lifecycle.proto.RotationTrigger;
+import io.onde.protocol.lifecycle.proto.SegmentRotation;
 import io.onde.protocol.producer.FsyncMode;
 import io.onde.protocol.producer.WriteResult;
 import io.onde.sdk.EventSigner;
@@ -296,12 +299,127 @@ class SingleNodeProducerIntegrationTest {
                         ProducerContext.DEFAULT_BATCH_SIZE)) {
             ChainVerificationResult result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
             assertThat(result).isInstanceOf(ChainVerificationResult.Verified.class);
-            assertThat(((ChainVerificationResult.Verified) result).eventCount()).isEqualTo(n);
+            // D43 / Q-LE-3: SegmentRotation lifecycle events live in-chain as the first event of
+            // each post-rotation segment. With tinySegment forcing many rotations, the chain
+            // walker sees n user events PLUS one lifecycle event per rotation — total > n.
+            // Filter by schema_hash to count only user events.
+            long userEventCount = countUserEvents(ctx.events());
+            assertThat(userEventCount)
+                    .as("user events excluding SegmentRotation lifecycle entries")
+                    .isEqualTo(n);
+            long totalCount = ((ChainVerificationResult.Verified) result).eventCount();
+            assertThat(totalCount)
+                    .as("total = user events + lifecycle events from rotations")
+                    .isGreaterThan((long) n);
 
             // And we can still write more after restart on the rotated chain.
             OndeEvent extra = ctx.writeEvent(payload(n));
             assertThat(extra).isNotNull();
         }
+    }
+
+    /**
+     * D43 / Q-LE-1/2/3 — verify SegmentRotation lifecycle events are emitted on rotation, are
+     * in-chain (first event in the new segment), and carry correct payload fields.
+     */
+    @Test
+    @DisplayName("rotation emits a signed SegmentRotation lifecycle event linked to prior segment")
+    void rotationEmitsSegmentRotationLifecycleEvent(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("rotation-emit");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        long tinySegment = io.onde.store.internal.segment.SegmentHeader.SIZE + 4096L;
+
+        // Drive enough writes to trigger AT LEAST one rotation.
+        int n = 80;
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            for (int i = 0; i < n; i++) {
+                ctx.writeEvent(payload(i));
+            }
+            assertThat(ctx.segments().closedSegmentCount()).isGreaterThanOrEqualTo(1);
+        }
+
+        // Walk the chain and find every SegmentRotation lifecycle event.
+        List<OndeEvent> allEvents = new ArrayList<>();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            Iterator<OndeEvent> it = ctx.events();
+            while (it.hasNext()) {
+                allEvents.add(it.next());
+            }
+        }
+
+        // Chain integrity holds across the boundary.
+        ChainVerificationResult chainResult =
+                ChainVerifier.verify(allEvents.iterator(), EventHash.GENESIS);
+        assertThat(chainResult).isInstanceOf(ChainVerificationResult.Verified.class);
+
+        List<OndeEvent> lifecycleEvents = new ArrayList<>();
+        for (OndeEvent e : allEvents) {
+            if (java.util.Arrays.equals(e.schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
+                lifecycleEvents.add(e);
+            }
+        }
+        assertThat(lifecycleEvents)
+                .as("at least one SegmentRotation lifecycle event must have been emitted")
+                .isNotEmpty();
+
+        // Inspect the FIRST lifecycle event (boundary between segments 0 and 1).
+        OndeEvent first = lifecycleEvents.get(0);
+        SegmentRotation payload = SegmentRotation.parseFrom(first.payload());
+
+        // Payload describes the JUST-SEALED segment (segment 0).
+        assertThat(payload.getSegmentIndex()).as("segment_index").isEqualTo(0L);
+        assertThat(payload.getSegmentRoot().toByteArray())
+                .as("segment_root must be 32-byte SHA-256")
+                .hasSize(32);
+        assertThat(payload.getParentSegmentRoot().toByteArray())
+                .as("parent_segment_root for first rotation = ZERO_ROOT")
+                .containsOnly((byte) 0);
+        assertThat(payload.getLeafCount())
+                .as("leaf_count = events sealed in segment 0")
+                .isPositive();
+        assertThat(payload.getRotationHlc())
+                .as("rotation_hlc must equal the lifecycle event's hlc")
+                .isEqualTo(first.hlc());
+        assertThat(payload.getTrigger())
+                .as("trigger must be SIZE_BASED — SegmentFullException-driven rotation")
+                .isEqualTo(RotationTrigger.SIZE_BASED);
+
+        // Chain link: lifecycle event's parent_hash = last user event of segment 0. Find that
+        // event by walking backward from the lifecycle event index.
+        int lifecycleIdx = allEvents.indexOf(first);
+        assertThat(lifecycleIdx).as("lifecycle event is preceded by user events").isGreaterThan(0);
+        OndeEvent priorEvent = allEvents.get(lifecycleIdx - 1);
+        assertThat(first.parentHash())
+                .as("Q-LE-3 — lifecycle event chains off prior segment's last user event")
+                .isEqualTo(priorEvent.hash());
+    }
+
+    /** Count events whose schema_hash is NOT a known lifecycle event schema. */
+    private static long countUserEvents(Iterator<OndeEvent> events) {
+        long n = 0L;
+        while (events.hasNext()) {
+            OndeEvent e = events.next();
+            if (!java.util.Arrays.equals(e.schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
+                n++;
+            }
+        }
+        return n;
     }
 
     @Test

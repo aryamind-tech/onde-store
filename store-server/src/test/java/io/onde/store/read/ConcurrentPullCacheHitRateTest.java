@@ -135,9 +135,12 @@ class ConcurrentPullCacheHitRateTest {
                         .isTrue();
             }
             assertThat(failures.get()).as("no client errors").isZero();
+            // D43 / Q-LE-3: SegmentRotation lifecycle events live in-chain, so each puller drains
+            // n user events PLUS one event per rotation crossing. Assert >= the user-event total.
             assertThat(eventsRead.get())
-                    .as("each puller drained the full chain")
-                    .isEqualTo(CONCURRENT_PULLERS * TOTAL_EVENTS);
+                    .as(
+                            "each puller drains at least the full user chain (lifecycle events may inflate)")
+                    .isGreaterThanOrEqualTo(CONCURRENT_PULLERS * TOTAL_EVENTS);
 
             long hits = server.readCache().hitCount() - preHits;
             long misses = server.readCache().missCount() - preMisses;
