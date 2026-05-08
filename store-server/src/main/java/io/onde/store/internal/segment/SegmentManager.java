@@ -11,9 +11,11 @@
 package io.onde.store.internal.segment;
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.SegmentMetadata;
+import io.onde.store.internal.segment.SegmentRotationManager.Trigger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -69,6 +71,12 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
     private final long segmentSize;
     private final Path dataDir;
     private final CorruptionListener corruptionListener;
+    /**
+     * Decides when to rotate based on D43 triggers (UTC hour-of-day, soft byte cap). Independent of
+     * {@link SegmentFullException}, which is the hard file-capacity bound. Immutable, thread-safe,
+     * pure decision logic — see {@link SegmentRotationManager}.
+     */
+    private final SegmentRotationManager rotationManager;
 
     /**
      * Closed (read-only) segments keyed by their segment id, sorted ascending. {@link
@@ -83,7 +91,19 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
 
     private long activeSegmentId;
     private long activeEventCount;
-    private final long activeCreatedAt;
+    /**
+     * Wall-clock millis when the active segment was created (or recovered from disk). Updated on
+     * every {@link #rotate(Trigger)} so the D43 time-based trigger and the persisted
+     * {@code SegmentMetadata.created_at} both stay accurate.
+     *
+     * <p>(Previously {@code final} — that left every closed-segment metadata record after the first
+     * rotation using the original segment's createdAt. Existing tests asserted only {@code > 0} so
+     * the staleness was invisible. D43 needs a real per-segment last-rotated timestamp, so this is
+     * tracked correctly now.)
+     */
+    private long activeCreatedAt;
+    /** Reason the most recent rotation fired; {@code null} until the first rotation. */
+    private Trigger lastRotationTrigger;
     private boolean closed;
 
     private SegmentManager(
@@ -96,7 +116,8 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
             long activeSegmentId,
             long activeEventCount,
             long activeCreatedAt,
-            CorruptionListener corruptionListener) {
+            CorruptionListener corruptionListener,
+            SegmentRotationManager rotationManager) {
         this.cas = cas;
         this.producerId = producerId;
         this.shardId = shardId;
@@ -108,6 +129,14 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
         this.activeCreatedAt = activeCreatedAt;
         this.corruptionListener =
                 corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
+        this.rotationManager =
+                rotationManager == null ? defaultRotationManager() : rotationManager;
+    }
+
+    private static SegmentRotationManager defaultRotationManager() {
+        // Defaults that match OndeNodeServerConfig: 00:00 UTC, 128 MiB. Existing tests using small
+        // {@code segmentSize} are unaffected because 128 MiB is well above the file-capacity bound.
+        return new SegmentRotationManager(0, 134_217_728L);
     }
 
     /**
@@ -120,7 +149,7 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
     public static SegmentManager open(
             Path dataDir, String producerId, int shardId, long segmentSize, CasStore cas)
             throws IOException {
-        return open(dataDir, producerId, shardId, segmentSize, cas, CorruptionListener.NONE);
+        return open(dataDir, producerId, shardId, segmentSize, cas, CorruptionListener.NONE, null);
     }
 
     /**
@@ -135,6 +164,24 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
             long segmentSize,
             CasStore cas,
             CorruptionListener corruptionListener)
+            throws IOException {
+        return open(dataDir, producerId, shardId, segmentSize, cas, corruptionListener, null);
+    }
+
+    /**
+     * Variant accepting a {@link SegmentRotationManager} that drives D43 time-based / soft-size-cap
+     * rotation in addition to the file-capacity-driven rotation triggered by
+     * {@link SegmentFullException}. Pass {@code null} to use the defaults
+     * (00:00 UTC, 128 MiB) — equivalent to the no-arg overload.
+     */
+    public static SegmentManager open(
+            Path dataDir,
+            String producerId,
+            int shardId,
+            long segmentSize,
+            CasStore cas,
+            CorruptionListener corruptionListener,
+            SegmentRotationManager rotationManager)
             throws IOException {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(producerId, "producerId");
@@ -175,7 +222,8 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
                             activeId,
                             activeEventCount,
                             activeCreatedAt,
-                            listener);
+                            listener,
+                            rotationManager);
             mgr.persistActiveMetadata();
             return mgr;
         }
@@ -200,7 +248,8 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
                         activeId,
                         activeEventCount,
                         activeCreatedAt,
-                        listener);
+                        listener,
+                        rotationManager);
         for (int i = 0; i < existing.size() - 1; i++) {
             SegmentMetadata md = existing.get(i);
             OndeSegment seg =
@@ -222,12 +271,21 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
      */
     public long append(byte[] eventBytes) throws IOException {
         ensureOpen();
+        // D43 pre-check: time-of-day / soft-byte-cap triggers fire BEFORE the next append so the
+        // event lands on the post-rotation segment. SegmentFullException-driven rotation below
+        // remains the file-level capacity bound.
+        Trigger trigger =
+                rotationManager.shouldRotate(
+                        active.size(), Instant.ofEpochMilli(activeCreatedAt));
+        if (trigger != Trigger.NONE) {
+            rotate(trigger);
+        }
         try {
             long offset = active.append(eventBytes);
             activeEventCount++;
             return offset;
         } catch (SegmentFullException firstFail) {
-            rotate();
+            rotate(Trigger.SIZE_BASED);
             try {
                 long offset = active.append(eventBytes);
                 activeEventCount++;
@@ -281,6 +339,20 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
     /** Event count appended to the currently-active segment. */
     public long activeEventCount() {
         return activeEventCount;
+    }
+
+    /** Wall-clock millis when the active segment was created (or last rotated onto). */
+    public long activeCreatedAtMs() {
+        return activeCreatedAt;
+    }
+
+    /**
+     * Reason the most recent rotation fired, or {@code null} if no rotation has occurred during
+     * this {@code SegmentManager}'s lifetime. Used by the lifecycle-event emission path to attribute
+     * the rotation cause; callers must observe it from the writer thread (single-writer invariant).
+     */
+    public Trigger lastRotationTrigger() {
+        return lastRotationTrigger;
     }
 
     /** Number of closed (immutable) segments preceding the active one. */
@@ -348,7 +420,7 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
         }
     }
 
-    private void rotate() throws IOException {
+    private void rotate(Trigger trigger) throws IOException {
         // Mark the current active segment as closed in metadata.
         active.fsync();
         SegmentMetadata closedMd =
@@ -370,16 +442,19 @@ public final class SegmentManager implements AutoCloseable, io.onde.store.segmen
                         fileFor(dataDir, producerId, shardId, nextId),
                         segmentSize,
                         corruptionListener);
+        long now = System.currentTimeMillis();
         this.active = next;
         this.activeSegmentId = nextId;
         this.activeEventCount = 0L;
-        // The "active" record gets created_at and closed_at = 0 to signal "still open".
+        this.activeCreatedAt = now;
+        this.lastRotationTrigger = trigger;
+        // The "active" record gets closed_at = 0 to signal "still open".
         SegmentMetadata openMd =
                 SegmentMetadata.newBuilder()
                         .setSegmentId(nextId)
                         .setByteSize(next.size())
                         .setEventCount(0)
-                        .setCreatedAt(System.currentTimeMillis())
+                        .setCreatedAt(now)
                         .setClosedAt(0L)
                         .build();
         cas.putSegmentMetadata(producerId, shardId, nextId, openMd);

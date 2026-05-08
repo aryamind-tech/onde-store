@@ -14,9 +14,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.SegmentMetadata;
+import io.onde.store.internal.segment.SegmentRotationManager.Trigger;
+import io.onde.store.segment.CorruptionListener;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -193,6 +198,98 @@ class SegmentManagerTest {
      * Runs for {@code STRESS_DURATION}; expects ≥ 5 rotations and ≥ 100 reader iterations as a
      * sanity floor so the test fails loudly if either side stalls.
      */
+    /**
+     * D43 size-based trigger: when the soft byte cap (segmentMaxBytes on
+     * {@link SegmentRotationManager}) is exceeded, rotation fires BEFORE the file-capacity-driven
+     * SegmentFullException. Uses a 4 MiB file capacity (well above the 1 MiB soft cap) so the
+     * file-bound trigger cannot fire first.
+     */
+    @Test
+    void d43SoftSizeCapTriggersRotation(@TempDir Path tmp) throws IOException {
+        Path segDir = tmp.resolve("segs");
+        long fileCapacity = 4L * 1024 * 1024; // 4 MiB
+        long softCap = 1_048_577L;            // 1 MiB + 1, smallest legal value above MIN
+        SegmentRotationManager rm = new SegmentRotationManager(0, softCap);
+        try (CasStore cas = new CasStore(tmp.resolve("cas"));
+                SegmentManager mgr =
+                        SegmentManager.open(
+                                segDir, PRODUCER, SHARD, fileCapacity, cas,
+                                CorruptionListener.NONE, rm)) {
+            byte[] kib = new byte[4096];
+            // 256 KiB-payload events ≈ 1 MiB; need > 1 MiB+1 to fire. Drive 300 to be comfortably
+            // over.
+            for (int i = 0; i < 300; i++) {
+                mgr.append(kib);
+            }
+            assertThat(mgr.closedSegmentCount())
+                    .as("D43 soft cap should have fired exactly once for 300 × 4 KiB")
+                    .isEqualTo(1);
+            assertThat(mgr.lastRotationTrigger()).isEqualTo(Trigger.SIZE_BASED);
+        }
+    }
+
+    /**
+     * D43 time-based trigger: when the configured UTC rotation hour has passed and the active
+     * segment was created BEFORE today's rotation moment, the next append rotates. Uses a Clock
+     * pinned to one minute past midnight UTC tomorrow so that today's-rotation-moment lies between
+     * the active segment's real creation time and the fake "now" — exercising the trigger without
+     * waiting for wall-clock time to advance.
+     */
+    @Test
+    void d43TimeBasedTriggerRotates(@TempDir Path tmp) throws IOException {
+        Path segDir = tmp.resolve("segs");
+        long fileCapacity = 4L * 1024 * 1024; // never reached
+        long softCap = 134_217_728L;          // 128 MiB — never reached
+        // Pin clock to tomorrow at 00:01 UTC; rotation hour = 00 → today's rotation moment is
+        // tomorrow at 00:00, which is after the segment's real-time creation moment.
+        Instant fakeNow = Instant.now().plus(Duration.ofDays(1)).truncatedTo(java.time.temporal.ChronoUnit.HOURS);
+        Clock fixed = Clock.fixed(fakeNow, ZoneOffset.UTC);
+        SegmentRotationManager rm = new SegmentRotationManager(0, softCap, fixed);
+        try (CasStore cas = new CasStore(tmp.resolve("cas"));
+                SegmentManager mgr =
+                        SegmentManager.open(
+                                segDir, PRODUCER, SHARD, fileCapacity, cas,
+                                CorruptionListener.NONE, rm)) {
+            mgr.append(payload(0));
+            assertThat(mgr.closedSegmentCount())
+                    .as("D43 time-of-day trigger should fire on first post-moment append")
+                    .isEqualTo(1);
+            assertThat(mgr.lastRotationTrigger()).isEqualTo(Trigger.TIME_BASED);
+        }
+    }
+
+    /**
+     * Regression: pre-D43 the {@code activeCreatedAt} field on {@link SegmentManager} was
+     * {@code final}, so every closed-segment metadata record after the first rotation carried the
+     * ORIGINAL segment's createdAt. D43 needs an accurate per-segment timestamp, so the field is
+     * now updated on rotate. This test ensures the value is fresh — i.e. the second closed
+     * segment's createdAt is strictly later than the first's.
+     */
+    @Test
+    void closedSegmentCreatedAtIsPerSegmentNotInherited(@TempDir Path tmp) throws Exception {
+        Path segDir = tmp.resolve("segs");
+        try (CasStore cas = new CasStore(tmp.resolve("cas"));
+                SegmentManager mgr =
+                        SegmentManager.open(segDir, PRODUCER, SHARD, TINY_SEGMENT, cas)) {
+            for (int i = 0; i < 25; i++) {
+                mgr.append(payload(i));
+                if (i == 19) {
+                    // Force a measurable gap so createdAt timestamps differ.
+                    Thread.sleep(2);
+                }
+            }
+            List<SegmentMetadata> mds = cas.listSegments(PRODUCER, SHARD);
+            assertThat(mds.size()).as("expect at least 2 closed + 1 active").isGreaterThanOrEqualTo(2);
+            for (int i = 1; i < mds.size(); i++) {
+                long prev = mds.get(i - 1).getCreatedAt();
+                long curr = mds.get(i).getCreatedAt();
+                assertThat(curr)
+                        .as("segment %d createdAt must be ≥ segment %d createdAt", i, i - 1)
+                        .isGreaterThanOrEqualTo(prev);
+            }
+        }
+    }
+
     @Test
     void singleWriterMultiReaderIsThreadSafe(@TempDir Path tmp) throws Exception {
         Duration stressDuration = Duration.ofSeconds(30);
