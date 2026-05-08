@@ -474,7 +474,8 @@ public final class ProducerContext implements AutoCloseable {
                                 + ". Network corruption or malicious producer suspected.");
             }
             byte[] encoded = OndeEventCodec.encode(event);
-            segments.append(encoded);
+            // D43: feed the leaf so the follower's per-segment Merkle tree mirrors the primary's.
+            segments.appendWithLeaf(encoded, event.hash().toByteArray());
             if (!cas.compareAndSwap(headKey, currentHead, event.hash())) {
                 throw new ReplicationException(
                         "follower CAS swap failed for event "
@@ -529,7 +530,11 @@ public final class ProducerContext implements AutoCloseable {
                             signature,
                             intendedAfterSnapshot);
             byte[] encoded = OndeEventCodec.encode(event);
-            segments.append(encoded);
+            // D43: feed the event hash into the active segment's Merkle tree as a leaf. Orphaned
+            // events (CAS-loop losers) also get added — the per-segment Merkle root is the
+            // physical-layer commitment over EVERY record present in the segment file. Chain-level
+            // canonicality is authenticated separately by parent_hash chaining, not by the tree.
+            segments.appendWithLeaf(encoded, newHash.toByteArray());
             if (cas.compareAndSwap(headKey, currentHead, newHash)) {
                 applyFsyncPolicy();
                 return event;

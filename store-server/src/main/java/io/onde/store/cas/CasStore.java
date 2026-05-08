@@ -85,6 +85,8 @@ public class CasStore implements AutoCloseable {
     private static final String CF_DEGRADATION = "cf_degradation";
     private static final String CF_ACTIVE_SET_META = "cf_active_set_meta";
     private static final String CF_SCHEMAS = "cf_schemas";
+    /** D43 — immutable per-segment {root, leaf_count} written once at seal time. */
+    private static final String CF_SEGMENT_META = "cf_segment_meta";
 
     private final OptimisticTransactionDB db;
     private final ColumnFamilyHandle defaultCf;
@@ -95,6 +97,7 @@ public class CasStore implements AutoCloseable {
     private final ColumnFamilyHandle degradationCf;
     private final ColumnFamilyHandle activeSetMetaCf;
     private final ColumnFamilyHandle schemasCf;
+    private final ColumnFamilyHandle segmentMetaCf;
     private final DBOptions dbOptions;
     private final ColumnFamilyOptions cfOptions;
     private final WriteOptions writeOptions;
@@ -131,7 +134,9 @@ public class CasStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(
                                 CF_ACTIVE_SET_META.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
-                                CF_SCHEMAS.getBytes(StandardCharsets.UTF_8), cfOptions));
+                                CF_SCHEMAS.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_SEGMENT_META.getBytes(StandardCharsets.UTF_8), cfOptions));
         List<ColumnFamilyHandle> handles = new ArrayList<>(descriptors.size());
 
         OptimisticTransactionDB opened;
@@ -154,6 +159,7 @@ public class CasStore implements AutoCloseable {
         this.degradationCf = handles.get(5);
         this.activeSetMetaCf = handles.get(6);
         this.schemasCf = handles.get(7);
+        this.segmentMetaCf = handles.get(8);
         this.writeOptions = new WriteOptions();
         this.readOptions = new ReadOptions();
     }
@@ -348,6 +354,59 @@ public class CasStore implements AutoCloseable {
             }
         }
         return out;
+    }
+
+    // ----- cf_segment_meta — D43 sealed-segment {root, leaf_count} (Phase 2b-ii) -----
+
+    /**
+     * Persist the immutable D43 cryptographic snapshot for a sealed segment: the Merkle root over
+     * its event-hash leaves and the leaf count. Idempotent — last write wins, but in normal
+     * operation each segment is sealed exactly once. Distinct from cf_segments / SegmentMetadata
+     * which is operational state and updated multiple times across a segment's lifecycle.
+     */
+    public void putSegmentMetaEntry(
+            String producerId,
+            int shardId,
+            long segmentId,
+            io.onde.store.cas.proto.SegmentMetaEntry entry) {
+        ensureOpen();
+        Objects.requireNonNull(producerId, "producerId");
+        Objects.requireNonNull(entry, "entry");
+        if (shardId < 0) {
+            throw new IllegalArgumentException("shardId must be non-negative");
+        }
+        if (segmentId < 0) {
+            throw new IllegalArgumentException("segmentId must be non-negative");
+        }
+        try {
+            db.put(
+                    segmentMetaCf,
+                    writeOptions,
+                    segmentKey(producerId, shardId, segmentId),
+                    entry.toByteArray());
+        } catch (RocksDBException e) {
+            throw new CasStoreException(
+                    "putSegmentMetaEntry failed for "
+                            + producerId + "/" + shardId + "/" + segmentId,
+                    e);
+        }
+    }
+
+    /** Read back the D43 sealed-segment snapshot, or empty if not yet sealed. */
+    public Optional<io.onde.store.cas.proto.SegmentMetaEntry> getSegmentMetaEntry(
+            String producerId, int shardId, long segmentId) {
+        ensureOpen();
+        try {
+            byte[] value = db.get(segmentMetaCf, segmentKey(producerId, shardId, segmentId));
+            if (value == null) {
+                return Optional.empty();
+            }
+            return Optional.of(io.onde.store.cas.proto.SegmentMetaEntry.parseFrom(value));
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getSegmentMetaEntry failed", e);
+        } catch (InvalidProtocolBufferException e) {
+            throw new CasStoreException("Corrupt segment meta entry", e);
+        }
     }
 
     /**

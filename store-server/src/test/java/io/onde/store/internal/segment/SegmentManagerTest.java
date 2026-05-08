@@ -12,7 +12,11 @@ package io.onde.store.internal.segment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.onde.protocol.codec.OndeEventCodec;
+import io.onde.protocol.event.EventHash;
+import io.onde.protocol.event.OndeEvent;
 import io.onde.store.cas.CasStore;
+import io.onde.store.cas.proto.SegmentMetaEntry;
 import io.onde.store.cas.proto.SegmentMetadata;
 import io.onde.store.internal.segment.SegmentRotationManager.Trigger;
 import io.onde.store.segment.CorruptionListener;
@@ -22,6 +26,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.Optional;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -198,6 +204,126 @@ class SegmentManagerTest {
      * Runs for {@code STRESS_DURATION}; expects ≥ 5 rotations and ≥ 100 reader iterations as a
      * sanity floor so the test fails loudly if either side stalls.
      */
+    /**
+     * D43.4: producer killed mid-segment, restart must rebuild the Merkle tree byte-identically
+     * from the on-disk event log. Drives a small batch of real OndeEvents through
+     * {@link SegmentManager#appendWithLeaf}, captures the active tree's root + leaf count, closes
+     * (simulating crash), reopens, and verifies the recovered tree matches exactly.
+     */
+    @Test
+    void d43RestartResumeRebuildsMerkleTreeByteIdentical(@TempDir Path tmp) throws IOException {
+        Path segDir = tmp.resolve("segs");
+        Path casDir = tmp.resolve("cas");
+        long fileCapacity = 4L * 1024 * 1024;
+        long softCap = 134_217_728L;
+        SegmentRotationManager rm = new SegmentRotationManager(0, softCap);
+
+        int n = 12;
+        OndeEvent[] events = sampleOndeEvents(n);
+        byte[] rootBefore;
+        long leafCountBefore;
+        try (CasStore cas = new CasStore(casDir);
+                SegmentManager mgr =
+                        SegmentManager.open(
+                                segDir, PRODUCER, SHARD, fileCapacity, cas,
+                                CorruptionListener.NONE, rm)) {
+            for (OndeEvent ev : events) {
+                mgr.appendWithLeaf(OndeEventCodec.encode(ev), ev.hash().toByteArray());
+            }
+            mgr.fsync();
+            leafCountBefore = mgr.activeMerkleLeafCount();
+            rootBefore = mgr.activeMerkleRootSnapshot();
+        }
+        assertThat(leafCountBefore).isEqualTo(n);
+        assertThat(rootBefore).hasSize(EventHash.LENGTH);
+
+        // Reopen — active tree must rebuild from the event log to the same root + leaf count.
+        try (CasStore cas = new CasStore(casDir);
+                SegmentManager mgr =
+                        SegmentManager.open(
+                                segDir, PRODUCER, SHARD, fileCapacity, cas,
+                                CorruptionListener.NONE, rm)) {
+            assertThat(mgr.activeMerkleLeafCount())
+                    .as("D43.4 — leaf count must match pre-restart")
+                    .isEqualTo(leafCountBefore);
+            assertThat(mgr.activeMerkleRootSnapshot())
+                    .as("D43.4 — Merkle root must rebuild byte-identical")
+                    .containsExactly(rootBefore);
+        }
+    }
+
+    /**
+     * On rotation, cf_segment_meta receives the {root, leaf_count} entry for the just-sealed
+     * segment, and parent_segment_root advances to that root for the new active segment. Drives
+     * one D43-soft-cap rotation with real OndeEvents to exercise the seal+persist path end-to-end.
+     */
+    @Test
+    void d43RotationSealsAndPersistsSegmentMeta(@TempDir Path tmp) throws IOException {
+        Path segDir = tmp.resolve("segs");
+        long fileCapacity = 4L * 1024 * 1024;
+        long softCap = 1_048_577L; // smallest legal soft cap
+        SegmentRotationManager rm = new SegmentRotationManager(0, softCap);
+
+        try (CasStore cas = new CasStore(tmp.resolve("cas"));
+                SegmentManager mgr =
+                        SegmentManager.open(
+                                segDir, PRODUCER, SHARD, fileCapacity, cas,
+                                CorruptionListener.NONE, rm)) {
+            assertThat(mgr.parentSegmentRoot()).containsOnly((byte) 0);
+            // Drive enough events past 1 MiB to fire the soft-cap trigger (~ 270 × 4 KiB events).
+            byte[] kib = new byte[4096];
+            int n = 300;
+            OndeEvent[] events = sampleOndeEventsWithPayload(n, kib);
+            for (OndeEvent ev : events) {
+                mgr.appendWithLeaf(OndeEventCodec.encode(ev), ev.hash().toByteArray());
+            }
+            assertThat(mgr.lastRotationTrigger()).isEqualTo(Trigger.SIZE_BASED);
+
+            // The just-sealed segment (id 0) should now have a non-zero root in cf_segment_meta.
+            Optional<SegmentMetaEntry> sealed = cas.getSegmentMetaEntry(PRODUCER, SHARD, 0L);
+            assertThat(sealed).isPresent();
+            assertThat(sealed.get().getSegmentRoot().toByteArray()).hasSize(EventHash.LENGTH);
+            assertThat(sealed.get().getLeafCount()).isPositive();
+            // parentSegmentRoot for the new active segment should equal the sealed root.
+            assertThat(mgr.parentSegmentRoot())
+                    .containsExactly(sealed.get().getSegmentRoot().toByteArray());
+        }
+    }
+
+    /** Build {@code n} valid encoded OndeEvents with deterministic, distinct hashes. */
+    private static OndeEvent[] sampleOndeEvents(int n) {
+        OndeEvent[] out = new OndeEvent[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = sampleOndeEvent(i, new byte[] {(byte) i});
+        }
+        return out;
+    }
+
+    private static OndeEvent[] sampleOndeEventsWithPayload(int n, byte[] payload) {
+        OndeEvent[] out = new OndeEvent[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = sampleOndeEvent(i, payload);
+        }
+        return out;
+    }
+
+    private static OndeEvent sampleOndeEvent(int i, byte[] payload) {
+        byte[] hashBytes = new byte[EventHash.LENGTH];
+        // Distinct hashes — leaf-hash uniqueness matters for Merkle-tree leaf identity.
+        for (int b = 0; b < EventHash.LENGTH; b++) {
+            hashBytes[b] = (byte) ((i * 31 + b) & 0xFF);
+        }
+        return new OndeEvent(
+                new EventHash(hashBytes),
+                EventHash.GENESIS,
+                /* hlc= */ i + 1,
+                new byte[EventHash.LENGTH],
+                new byte[EventHash.LENGTH],
+                payload,
+                new byte[64],
+                java.util.List.of());
+    }
+
     /**
      * D43 size-based trigger: when the soft byte cap (segmentMaxBytes on
      * {@link SegmentRotationManager}) is exceeded, rotation fires BEFORE the file-capacity-driven

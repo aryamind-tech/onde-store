@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+// Onde — Segment Meta Entry (D43, Phase 2b-ii)
+//
+// Stored in the cf_segment_meta column family of CasStore, keyed by the
+// UTF-8 string "producerId/shardId/segmentId" (zero-padded segmentId, see
+// CasStore.segmentKey). Records the cryptographic state of a segment at
+// the moment it was sealed by SegmentMerkleTree.seal(): the Merkle root
+// over its event-hash leaves, and the leaf count.
+//
+// Distinct from cf_segments / SegmentMetadata — that one is operational
+// (created_at, closed_at, byte_size, ...) and may be updated multiple
+// times per segment lifecycle. cf_segment_meta is the immutable D43
+// snapshot written exactly once on segment seal, used by:
+//   - Producer-side restart recovery (D43.4) to read the parent segment's
+//     root without replaying its event log.
+//   - Witness lookups for the SegmentRotation lifecycle event payload
+//     (D43.2 R3 anchor linkage).
+
+package io.onde.store.cas;
+
+option java_package = "io.onde.store.cas.proto";
+option java_multiple_files = true;
+option java_outer_classname = "SegmentMetaEntryProto";
+
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. The
+// {segment_root, leaf_count} pair is the cryptographic fingerprint of a
+// sealed segment and is referenced by SegmentRotation lifecycle events
+// inside .owp witnesses.
+message SegmentMetaEntry {
+    bytes  segment_root = 1;  // 32 bytes — Merkle root over the segment's event-hash leaves
+    uint64 leaf_count   = 2;  // number of leaves (= event_count at seal time)
+
+    // Reserved range for explicit future use; see OndeEventProto for rationale.
+    reserved 100 to 127;
+}
