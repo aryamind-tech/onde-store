@@ -1,0 +1,143 @@
+# Onde Store — Prometheus alerting rules.
+#
+# Every alert links to a runbook section in operations.md so the on-call has
+# a one-click resolution path. Adjust thresholds per your environment; the
+# defaults below match the deployment-guide-recommended config.
+#
+# All metric names below match what Onde Store actually emits at 0.1.0-SNAPSHOT
+# (audited 2026-05-08; see metrics.md for the full catalog).
+
+groups:
+  - name: onde-store-critical
+    rules:
+      - alert: OndeStoreNodeDown
+        expr: up{job="onde-store"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Onde Store node {{ $labels.instance }} is down"
+          description: "Node has been unreachable from Prometheus for 2 minutes."
+          runbook: "operations.md#4-replacing-a-failed-node"
+
+      - alert: OndeStoreClusterDegraded
+        expr: onde_cluster_active_set_size < 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Cluster operating with fewer than 3 nodes"
+          description: "active_set_size={{ $value }} on {{ $labels.node_id }}. Expected 3 in production. Brief drops during fencing are normal; sustained < 3 indicates a node loss."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreReplicationStreamFailure
+        expr: increase(onde_replication_hash_mismatch_count[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Replication chain divergence detected on {{ $labels.node_id }}"
+          description: "Leader's hash did not match follower's expected predecessor — chain integrity at risk."
+          runbook: "operations.md#11-incident--network-partition--split-brain"
+
+      - alert: OndeStorePhiAccrualPeerFailing
+        expr: onde_replication_phi > 8
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Phi-accrual {{ $value }} for peer {{ $labels.peer_node_id }} from {{ $labels.node_id }}"
+          description: "Phi exceeds threshold; failure detector will mark peer as DEAD if sustained."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreEtcdUnreachable
+        expr: onde_coordination_etcd_reachable == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "etcd unreachable from {{ $labels.node_id }}"
+          description: "Coordination plane is down; leader election and active-set updates will stall."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreDiskHardLimit
+        expr: onde_disk_status == 2
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk at HARD_LIMIT on {{ $labels.node_id }} — writes refused"
+          description: "DiskSpaceGuard has flipped to HARD_LIMIT. New writes are being rejected to protect data integrity."
+          runbook: "operations.md#9-incident--disk-filling-up"
+
+  - name: onde-store-warning
+    rules:
+      - alert: OndeStoreDegradedPendingGrowing
+        expr: onde_replication_degraded_pending > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Writes queueing in degraded-pending on {{ $labels.node_id }}"
+          description: "{{ $value }} writes pending because cluster is below quorum."
+          runbook: "operations.md#6-incident--high-replication-lag"
+
+      - alert: OndeStoreDiskNearFull
+        expr: onde_disk_usage_ratio > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk on {{ $labels.node_id }} is {{ $value | humanizePercentage }} full"
+          description: "Approaching disk_warning_threshold; plan archival or capacity expansion."
+          runbook: "operations.md#9-incident--disk-filling-up"
+
+      - alert: OndeStoreActiveSetFlapping
+        expr: increase(onde_cluster_active_set_generation[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Active-set churning on {{ $labels.node_id }}"
+          description: "{{ $value }} generation bumps in 5 minutes — cluster membership is unstable."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreEtcdStale
+        expr: onde_coordination_etcd_last_success_age_seconds > 60
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "etcd last-success age {{ $value }}s on {{ $labels.node_id }}"
+          description: "etcd appears to be flapping or slow."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreClockSkewHigh
+        expr: abs(onde_hlc_physical_skew_nanos) > 1e9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HLC physical skew > 1s on {{ $labels.node_id }}"
+          description: "{{ $value }} ns skew — NTP may be broken."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreReadCacheLowHitRate
+        expr: onde_read_cache_hit_rate < 0.5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Read-cache hit rate {{ $value | humanizePercentage }} on {{ $labels.node_id }}"
+          description: "Sustained low hit rate suggests undersized cache or unusual access pattern. Acceptable for write-heavy workloads."
+
+  - name: onde-store-info
+    rules:
+      - alert: OndeStoreFencedNodesPresent
+        expr: onde_cluster_fenced_nodes_count > 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value }} fenced nodes observed by {{ $labels.node_id }}"
+          description: "Fenced nodes are excluded from the active set; usually transient during failover. Investigate if it does not clear within 10 min."

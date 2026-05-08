@@ -1,64 +1,100 @@
 # Onde Store
 
-The producer-owned verifiable event store server. The commercial backbone
-of the Onde ecosystem.
+Native verifiable event store with strong guarantees: cryptographic chain integrity, sync
+replication with fencing, exactly-once aggregation, causal ordering, and provable
+read-your-writes. The greenfield-build product of the Onde commercial layer.
+
+## What this is
+
+Onde Store is the full Native Mode deployment. Applications integrate via the Onde SDK and
+write events directly to Store. Events are chain-hashed, signed, replicated, and queryable.
+Generate verifiable `.owp` files for any time range with the `onde witness` CLI subcommand.
+
+This is the upsell from Onde Witness. Witness adds verification to your existing event
+infrastructure; Store **is** your event infrastructure with verification built in.
+
+## When to choose Store over Witness
+
+| Choose Store if...                                                       | Choose Witness if...                                                  |
+|--------------------------------------------------------------------------|-----------------------------------------------------------------------|
+| You're building greenfield and can integrate via SDK directly            | You're augmenting existing Kafka or similar                          |
+| You need strong durability guarantees (sync replication, fencing)        | Soft durability of your existing system is good enough                |
+| You want exactly-once aggregation across multiple producers              | Per-event proof is the goal; aggregation is downstream                |
+| Native verifiable storage matters more than augmentation                 | Replacing event infrastructure is not on the table                    |
+| Causal ordering / lineage is a hard requirement                          | Tamper evidence on a flat event stream is the requirement             |
 
 ## Status
 
-v1 launch. Commercial — BUSL 1.1 licensed (LICENSE.txt to be added during
-publication).
+- **Version**: `0.1.0-SNAPSHOT` (commercial layer ships post-validation-gate per
+  [`STRATEGY_DECISIONS.md`](https://github.com/aryamind-tech/onde/blob/main/STRATEGY_DECISIONS.md))
+- **License**: Proprietary commercial. Source available to paying customers under NDA.
+- **Distribution**: private direct delivery (private container registry / signed tar).
+  No public Docker Hub, no Maven Central.
+- **Deployment**: 3-node cluster (single region for v1; multi-region post-MVP)
+- **Integration**: Onde SDK Java (Python/Go SDKs post-MVP, customer-driven)
+- **Coordinates** (for the implementation, not redistribution):
+  `io.onde:store-server:0.1.0-SNAPSHOT`. The repo also publishes a parent POM
+  (`io.onde:onde-store-parent`).
 
-## Standalone operation
+## Pilots
 
-This module works alone. Build and run tests with the Apache 2.0 sister
-modules available locally:
+Pilot/initial license is €50-100K for a focused engagement that delivers a working
+3-node cluster integrated with one customer producer. Conversion to multi-year is typically
+€100K+/year. Contact `pilots@aryamind.ma` to start a discovery conversation.
 
+## Documentation
+
+- (post-prompt 08.02) [`docs/store-deployment-guide.md`](docs/store-deployment-guide.md) —
+  end-to-end deployment guide for customer engineers
+- (post-prompt 08.03) [`docs/store-operations-runbook.md`](docs/store-operations-runbook.md) —
+  day-2 operations runbook (incidents, restarts, rebuilds)
+- (post-prompt 08.04) `docs/observability/` — metrics, logs, traces, dashboards
+- The [Onde meta-repo](https://github.com/aryamind-tech/onde) hosts the technical
+  specification (`docs/onde_technical_spec_v2.3.docx`) and the architecture overview
+
+## License
+
+Proprietary commercial license — see LICENSE.txt (under finalisation per prompt 09.03).
+
+---
+
+## For module maintainers
+
+### Build
+
+```bash
+( cd ../onde-protocol         && mvn -DskipTests install )
+( cd ../onde-verify           && mvn -DskipTests install )
+( cd ../onde-sdk-java         && mvn -DskipTests install )
+( cd .                        && mvn clean verify )
 ```
-cd ../onde-protocol && mvn install
-cd ../onde-verify   && mvn install
-cd ../onde-store    && mvn clean verify
-```
 
-The store does not require Onde Witness, Onde Connect, or Onde Contracts.
-Other commercial modules can integrate with the store but the store
-does not depend on them.
+Requires JDK 21 and Maven 3.9+. The Apache 2.0 sister modules (`onde-protocol`,
+`onde-verify`, `onde-sdk-java-core`) must be installed locally first.
 
-## What this module does
+### What this module ships
 
-Onde Store is the producer-owned verifiable event store. The full system
-described in spec v2.3 sections T1 through T34. Native Mode ingestion via
-OndeProducer SDK. Maximum guarantees per spec §"Guarantee Scope":
+The full system described in spec v2.3 sections T1–T34. Native Mode ingestion via the
+`@OndeProducer` SDK contract:
 
-- Cryptographic chain integrity (HashComputer preimage from onde-protocol)
+- Cryptographic chain integrity (`HashComputer` preimage from `onde-protocol`)
 - Sync replication with active set
 - Multi-backup coordination with fencing
-- Operational guards (DiskSpaceGuard, NodeHealthState, PrimarySelfCheck)
+- Operational guards (`DiskSpaceGuard`, `NodeHealthState`, `PrimarySelfCheck`)
 - Causal ordering, exactly-once aggregation
 - Internal sharding for throughput
 - Schema registry with semantic tags
 - Producer lifecycle management
-- Segment Merkle tree (SegmentMerkleTree wrapping onde-verify's MerkleTree)
+- Segment Merkle tree (`SegmentMerkleTree` wrapping `onde-verify`'s `MerkleTree`)
 
-## What this module does NOT do
+### Module relationships
 
-- Verify .owp files (use onde-verify, open source)
-- Generate proofs from external Kafka/Postgres/etc. (use onde-witness)
-- Cross-org event exchange (use onde-connect)
-- Execute contracts (use onde-contracts)
+- `ma.aryamind.onde:onde-protocol` (Apache 2.0) — protocol types + `HashComputer`
+- `ma.aryamind.onde:onde-verify` (Apache 2.0) — `ChainVerifier`, `SignatureVerifier`,
+  `MerkleTree`
+- `ma.aryamind.onde:onde-sdk-java-core` (Apache 2.0) — `EventSigner` (consumed by
+  `ProducerContext` and `NodeIdentity`; Apache primitive moved here in 07.06.2)
+- `io.onde:store-server` (this repo, proprietary) — server jar
+- Onde Witness, Onde CLI, Onde adapters integrate with Store but are not required to build it
 
-## Module relationships
-
-- onde-protocol (Apache 2.0) — dependency for protocol types and
-  HashComputer (the canonical preimage layout)
-- onde-verify (Apache 2.0) — dependency for ChainVerifier,
-  SignatureVerifier, MerkleTree
-- **onde-store (this repo, BUSL)** — commercial server
-- Other commercial modules can integrate but are not required
-
-## Build
-
-```
-mvn clean verify
-```
-
-Requires JDK 21 and Maven 3.9+.
+The store does not depend on Onde Witness, Onde Connect, or Onde Contracts.
