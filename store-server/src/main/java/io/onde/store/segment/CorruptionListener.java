@@ -10,6 +10,8 @@
  */
 package io.onde.store.segment;
 
+
+import io.onde.store.internal.segment.SegmentManager;
 /**
  * Hook invoked by {@link OndeSegment} (and {@link SegmentManager}) on detection of non-recoverable
  * on-disk corruption — failed CRC, truncated record past the published write position, header magic

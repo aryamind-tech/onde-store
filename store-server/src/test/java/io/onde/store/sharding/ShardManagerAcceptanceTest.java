@@ -35,6 +35,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.sharding.InMemoryShardCoordinator;
+import io.onde.store.internal.sharding.ShardCoordinator;
+import io.onde.store.internal.sharding.ShardManager;
+import io.onde.store.internal.sharding.ShardManagerConfig;
 /**
  * Acceptance tests for prompt 04.04 — Automatic Internal Log Sharding for Hot Producers.
  *

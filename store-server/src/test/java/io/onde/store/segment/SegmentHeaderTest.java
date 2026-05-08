@@ -22,6 +22,8 @@ import java.nio.file.StandardOpenOption;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.segment.CorruptedSegmentException;
+import io.onde.store.internal.segment.SegmentHeader;
 class SegmentHeaderTest {
 
     @Test

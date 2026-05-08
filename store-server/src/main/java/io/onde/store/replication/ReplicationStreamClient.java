@@ -20,7 +20,7 @@ import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
-import io.onde.store.OndeNodeServiceImpl;
+import io.onde.store.codec.OndeEventProtoCodec;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
@@ -163,7 +163,7 @@ public final class ReplicationStreamClient implements AutoCloseable {
                 ReplicateRequest.newBuilder()
                         .setProducerId(producerId)
                         .setShardId(shardId)
-                        .setEvent(OndeNodeServiceImpl.toProto(event))
+                        .setEvent(OndeEventProtoCodec.toProto(event))
                         .build();
         try {
             synchronized (sendLock) {

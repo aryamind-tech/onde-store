@@ -20,7 +20,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.SegmentMetadata;
-import io.onde.store.segment.SegmentManager;
+import io.onde.store.segment.SegmentDirectory;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -29,6 +29,9 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 
+import io.onde.store.internal.read.CorruptSegmentException;
+import io.onde.store.internal.read.PullHandler;
+import io.onde.store.internal.read.SegmentReader;
 /**
  * Per-node read cache for closed segments — T19 Read Cache. Caffeine LRU keyed by segment id, value
  * = the segment file's full bytes pulled into the heap. Total weight is bounded by the configured
@@ -64,7 +67,7 @@ public final class ReadCache implements AutoCloseable {
     /** Default cache budget — T19 Read Cache spec defaults to 2 GiB per node. */
     public static final long DEFAULT_MAX_SIZE_BYTES = 2L * 1024 * 1024 * 1024;
 
-    private final SegmentManager segments;
+    private final SegmentDirectory segments;
     private final CasStore cas;
     private final String producerId;
     private final int shardId;
@@ -72,7 +75,7 @@ public final class ReadCache implements AutoCloseable {
     private final Cache<Long, byte[]> cache;
 
     private ReadCache(
-            SegmentManager segments,
+            SegmentDirectory segments,
             CasStore cas,
             String producerId,
             int shardId,
@@ -91,12 +94,12 @@ public final class ReadCache implements AutoCloseable {
      * entries are populated on first read of each closed segment.
      */
     public static ReadCache create(
-            SegmentManager segments, CasStore cas, String producerId, int shardId) {
+            SegmentDirectory segments, CasStore cas, String producerId, int shardId) {
         return create(segments, cas, producerId, shardId, DEFAULT_MAX_SIZE_BYTES);
     }
 
     public static ReadCache create(
-            SegmentManager segments,
+            SegmentDirectory segments,
             CasStore cas,
             String producerId,
             int shardId,

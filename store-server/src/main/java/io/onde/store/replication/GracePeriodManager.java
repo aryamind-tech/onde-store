@@ -18,7 +18,7 @@ import io.onde.protocol.event.EventHash;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.DegradationMetadata;
-import io.onde.store.detection.PhiAccrualDetector;
+import io.onde.store.internal.detection.PhiAccrualDetector;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -109,7 +109,7 @@ public final class GracePeriodManager implements AutoCloseable {
      * Optional hook fired exactly once when the grace-period timer trips this manager into {@link
      * State#WRITE_BLOCKED}. Wired by the multi-backup cluster code (prompt 02.07b) so a
      * permanent-failure transition can attempt {@link
-     * io.onde.store.coordination.ActiveSetManager#removeBackupFromActiveSet} before the
+     * io.onde.store.internal.coordination.ActiveSetManager#removeBackupFromActiveSet} before the
      * cluster-wide ack semantics are forced into refusal.
      */
     private final Runnable onGracePeriodExpired;
@@ -553,13 +553,13 @@ public final class GracePeriodManager implements AutoCloseable {
 
         public Builder gracePeriod(Duration gracePeriod) {
             this.gracePeriod =
-                    io.onde.store.ConfigValidation.requirePositive(gracePeriod, "gracePeriod");
+                    io.onde.store.internal.ConfigValidation.requirePositive(gracePeriod, "gracePeriod");
             return this;
         }
 
         public Builder replicationTimeout(Duration timeout) {
             this.replicationTimeout =
-                    io.onde.store.ConfigValidation.requirePositive(timeout, "replicationTimeout");
+                    io.onde.store.internal.ConfigValidation.requirePositive(timeout, "replicationTimeout");
             return this;
         }
 

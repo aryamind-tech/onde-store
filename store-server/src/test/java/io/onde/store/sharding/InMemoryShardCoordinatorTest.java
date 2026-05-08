@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import io.onde.store.internal.sharding.InMemoryShardCoordinator;
 class InMemoryShardCoordinatorTest {
 
     @Test

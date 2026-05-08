@@ -15,6 +15,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
+import io.onde.store.internal.sharding.ShardManager;
 /**
  * Consumer-side declaration that selects which producer (and optionally which shard) a method or
  * type subscribes to (T5 §10.1, prompt 04.04).

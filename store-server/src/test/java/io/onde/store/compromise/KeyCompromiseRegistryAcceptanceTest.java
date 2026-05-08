@@ -32,6 +32,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.compromise.KeyCompromiseScanner;
 /**
  * Acceptance tests for prompt 04.03 — Key Revocation with Compromise Window.
  *

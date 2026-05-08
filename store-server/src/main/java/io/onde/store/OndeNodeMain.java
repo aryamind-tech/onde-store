@@ -10,7 +10,7 @@
  */
 package io.onde.store;
 
-import io.onde.store.crypto.NodeIdentity;
+import io.onde.store.internal.crypto.NodeIdentity;
 import io.onde.store.crypto.PassphraseProvider;
 import io.onde.store.producer.ProducerContext;
 import java.nio.file.Path;

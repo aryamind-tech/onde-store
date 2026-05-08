@@ -41,9 +41,9 @@ import java.util.function.Consumer;
  * <ul>
  *   <li>{@link io.onde.store.segment.OndeSegment} fires {@link #onCorruption} via the {@link
  *       CorruptionListener} adapter ({@link #asCorruptionListener()}).
- *   <li>{@link io.onde.store.OndeNodeServiceImpl#append} calls {@link #enforceWritable()} on every
+ *   <li>{@link io.onde.store.internal.OndeNodeServiceImpl#append} calls {@link #enforceWritable()} on every
  *       write.
- *   <li>{@link io.onde.store.detection.HeartbeatService} reads {@link #current()} and includes it
+ *   <li>{@link io.onde.store.internal.detection.HeartbeatService} reads {@link #current()} and includes it
  *       in outbound heartbeats so peers see the demotion.
  * </ul>
  */

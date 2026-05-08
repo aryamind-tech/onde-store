@@ -30,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.merkle.SegmentMerkleTree;
 /**
  * Tests {@link SegmentMerkleTree} in isolation against a real on-disk {@link CasStore}. The point
  * of every test is to confirm two properties together:

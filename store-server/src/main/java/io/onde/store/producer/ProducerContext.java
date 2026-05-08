@@ -28,7 +28,7 @@ import io.onde.store.compromise.KeyCompromiseRegistry;
 import io.onde.store.schema.SchemaRegistry;
 import io.onde.store.segment.CorruptionListener;
 import io.onde.store.segment.OndeSegment;
-import io.onde.store.segment.SegmentManager;
+import io.onde.store.internal.segment.SegmentManager;
 import io.onde.store.tag.TagRegistry;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -625,8 +625,12 @@ public final class ProducerContext implements AutoCloseable {
         return segments.activeSegment();
     }
 
-    /** Segment manager — exposed for tests/diagnostics that need the closed-segment list. */
-    public SegmentManager segments() {
+    /**
+     * Read-only segment directory — exposed for diagnostics and tests that need to enumerate the
+     * closed-segment list. The implementation type is internal; callers see only the
+     * {@link io.onde.store.segment.SegmentDirectory} contract.
+     */
+    public io.onde.store.segment.SegmentDirectory segments() {
         return segments;
     }
 

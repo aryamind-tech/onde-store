@@ -112,7 +112,7 @@ public final class DiskSpaceGuard implements AutoCloseable {
     public static DiskSpaceGuard create(
             Path dataDir, Duration checkInterval, ScheduledExecutorService scheduler) {
         Objects.requireNonNull(dataDir, "dataDir");
-        io.onde.store.ConfigValidation.requirePositive(checkInterval, "checkInterval");
+        io.onde.store.internal.ConfigValidation.requirePositive(checkInterval, "checkInterval");
         Objects.requireNonNull(scheduler, "scheduler");
         Supplier<DiskUsage> source =
                 () -> {
@@ -138,7 +138,7 @@ public final class DiskSpaceGuard implements AutoCloseable {
             Duration checkInterval,
             ScheduledExecutorService scheduler) {
         Objects.requireNonNull(usageSource, "usageSource");
-        io.onde.store.ConfigValidation.requirePositive(checkInterval, "checkInterval");
+        io.onde.store.internal.ConfigValidation.requirePositive(checkInterval, "checkInterval");
         Objects.requireNonNull(scheduler, "scheduler");
         return new DiskSpaceGuard(usageSource, scheduler, checkInterval, false);
     }

@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
+import io.onde.store.internal.detection.PhiAccrualDetector;
 class PhiAccrualDetectorTest {
 
     @Test

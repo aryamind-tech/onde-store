@@ -29,8 +29,8 @@ import io.onde.store.OndeNodeServerConfig;
 import io.onde.store.cas.CasStore;
 import io.onde.store.cas.proto.DegradationMetadata;
 import io.onde.store.crypto.KeyManager;
-import io.onde.store.detection.PhiAccrualDetector;
-import io.onde.store.detection.ReplicationMetrics;
+import io.onde.store.internal.detection.PhiAccrualDetector;
+import io.onde.store.internal.detection.ReplicationMetrics;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
@@ -84,7 +84,7 @@ class GracePeriodIntegrationTest {
                         configFor(tmp.resolve("backup"), "backup-1", kp, backupPort));
         PhiAccrualDetector detector = new PhiAccrualDetector(100, Duration.ofMillis(50));
         try (var heartbeat =
-                io.onde.store.detection.HeartbeatService.builder()
+                io.onde.store.internal.detection.HeartbeatService.builder()
                         .channel(channelTo(backupPort))
                         .detector(detector)
                         .nodeId("primary-1")

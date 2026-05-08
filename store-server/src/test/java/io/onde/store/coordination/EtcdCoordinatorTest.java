@@ -23,6 +23,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import io.onde.store.internal.coordination.EtcdCoordinator;
+import io.onde.store.internal.coordination.EtcdUnavailableException;
 /**
  * Reachability-gauge integration tests for {@link EtcdCoordinator} (prompt 02.10, Gap C — deferred
  * from the original 02.10 PR). Mirrors the testcontainer scaffolding from {@code

@@ -25,6 +25,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.witness.OndeStoreEventSource;
 /**
  * Adapter tests for {@link OndeStoreEventSource}: open a real {@link ProducerContext}, write a
  * handful of events, and confirm the HLC filtering, public-key resolution, and producer-id guards

@@ -15,6 +15,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.BackupPromoter;
+import io.onde.store.internal.coordination.EtcdCoordinator;
+import io.onde.store.internal.coordination.EtcdUnavailableException;
 /**
  * Abstract coordination store — the surface that {@link PrimarySelfCheck}, {@link BackupPromoter},
  * and the multi-backup cluster wiring (T6 §11.1, prompt 02.07) actually need. {@link

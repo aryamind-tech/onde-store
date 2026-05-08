@@ -42,6 +42,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.BackupNodeServiceImpl;
 /**
  * Backup-side operational-guard integration tests (prompt 02.10, deferred from 02.10 ⇒ 02.10c).
  * Mirrors the scenarios from {@code TwoNodeReplicationIntegrationTest} and {@code

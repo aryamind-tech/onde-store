@@ -12,16 +12,17 @@ package io.onde.store;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.onde.store.coordination.ActiveSet;
-import io.onde.store.coordination.BackupPromoter;
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.BackupPromoter;
 import io.onde.store.coordination.InMemoryCoordinationStore;
-import io.onde.store.detection.PhiAccrualDetector;
+import io.onde.store.internal.detection.PhiAccrualDetector;
 import io.onde.store.replication.GracePeriodManager;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import io.onde.store.internal.ConfigValidation;
 /**
  * Validation guards for tunable configuration parameters (config audit fixes — week-2 follow-up).
  * One test per finding; each exercises the failure path so a regression that silently accepts a

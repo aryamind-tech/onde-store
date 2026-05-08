@@ -25,6 +25,8 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 
+import io.onde.store.internal.witness.NativeProofGenerator;
+import io.onde.store.internal.witness.OndeStoreEventSource;
 /**
  * High-level entry point that the {@code onde witness} CLI subcommand calls. Wraps the Native Mode
  * generation pipeline (key loading, event-source construction, signing, framing) so the CLI's

@@ -14,12 +14,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.onde.store.internal.coordination.ActiveSet;
+import io.onde.store.internal.coordination.ActiveSetManager;
 /**
  * Self-fencing helper for prompt 02.07b. A node returning to the cluster after a crash MUST verify
  * that it is still in the etcd active set before resuming any traffic — otherwise it could rejoin
  * as a stale primary or accept replicated events that subsequent reconfigurations have moved past.
  *
- * <p><strong>Invoked from {@link io.onde.store.OndeNodeServiceImpl#append} before every
+ * <p><strong>Invoked from {@link io.onde.store.internal.OndeNodeServiceImpl#append} before every
  * write</strong> (alongside {@link PrimarySelfCheck}) so a node removed from the active set during
  * operation self-fences before its next ack — not at next restart. The {@link ActiveSetManager}'s
  * etcd watch keeps the cached active set fresh, so the per-append check is a local-memory

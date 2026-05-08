@@ -32,9 +32,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.read.PullHandler;
 /**
  * End-to-end consumer-pull test against a live gRPC server backed by the {@link
- * io.onde.store.read.PullHandler} and {@link ReadCache} from prompt 02.06.
+ * io.onde.store.internal.read.PullHandler} and {@link ReadCache} from prompt 02.06.
  */
 class ConsumerPullIntegrationTest {
 

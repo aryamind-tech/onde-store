@@ -17,7 +17,7 @@
  * io.onde.store.producer.ProducerContext#writeRefEvent}). On the read path, customers normally
  * receive events as-is and resolve content themselves via the URIs in their {@code ContentRef}s.
  *
- * <p>{@link io.onde.store.content.EventContentFetcher} is the optional "assisted fetch" surface —
+ * <p>{@link io.onde.store.internal.content.EventContentFetcher} is the optional "assisted fetch" surface —
  * the customer hands the store an event hash, and the store resolves+verifies the content on their
  * behalf. This is convenient for thin clients and audit dashboards that don't want to embed the
  * {@code ContentResolver} SPI themselves.
@@ -27,3 +27,6 @@
  * here is deliberately transport-agnostic.
  */
 package io.onde.store.content;
+
+
+import io.onde.store.internal.content.EventContentFetcher;

@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
+import io.onde.store.internal.coordination.EtcdUnavailableException;
 /**
  * Fencing-token guard run on the primary before each ack (T6 §10.2 — "Primary self-check").
  *

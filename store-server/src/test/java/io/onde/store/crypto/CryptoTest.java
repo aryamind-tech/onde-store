@@ -30,6 +30,7 @@ import java.security.PublicKey;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.crypto.NodeIdentity;
 class CryptoTest {
 
     private final KeyManager manager = new KeyManager();

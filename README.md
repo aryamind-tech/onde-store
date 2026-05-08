@@ -98,3 +98,19 @@ The full system described in spec v2.3 sections T1–T34. Native Mode ingestion 
 - Onde Witness, Onde CLI, Onde adapters integrate with Store but are not required to build it
 
 The store does not depend on Onde Witness, Onde Connect, or Onde Contracts.
+
+## Public API stability
+
+Types in `io.onde.store.*` (excluding `io.onde.store.internal.*`) form the public API and
+follow semantic versioning per [`../onde/docs/VERSIONING.md`](../onde/docs/VERSIONING.md).
+Backward-compatible changes within a minor version (`0.x.y → 0.x.z`); potentially breaking
+changes only at minor version boundaries (`0.x.y → 0.y.0`).
+
+Types under `io.onde.store.internal.*` are implementation details and may change in any
+release without notice. Customer code MUST NOT import from `io.onde.store.internal.*`.
+
+The full classification, including signal-by-signal rationale per type, is at
+[`docs/api-classification-FINAL.md`](docs/api-classification-FINAL.md). Resolved D41 in
+[`../onde/docs/SPEC_DECISIONS.md`](../onde/docs/SPEC_DECISIONS.md); resolved Finding #11
+in [`../onde/docs/findings.md`](../onde/docs/findings.md); driven by prompt PO.03 on
+2026-05-08.

@@ -25,6 +25,7 @@ import java.util.Iterator;
 import java.util.Objects;
 import java.util.Optional;
 
+import io.onde.store.internal.schema.SchemaResolver;
 /**
  * Producer-side schema-registry handle (T26, prompt 04.01). Returned by {@link
  * ProducerContext#schemas()}; combines a publish path (writes to the {@code schemas/<producerId>}

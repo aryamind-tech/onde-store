@@ -24,6 +24,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.onde.store.internal.read.SegmentReader;
 class SegmentReaderTest {
 
     private static final String PRODUCER = "payments";

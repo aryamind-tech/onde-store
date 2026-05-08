@@ -142,7 +142,7 @@ class SingleNodeProducerIntegrationTest {
                 ctx.writeEvent(payload(i));
             }
             ctx.flush();
-            long pos = io.onde.store.segment.SegmentHeader.SIZE;
+            long pos = io.onde.store.internal.segment.SegmentHeader.SIZE;
             int idx = 0;
             Iterator<byte[]> raw = ctx.segment().records();
             while (raw.hasNext()) {
@@ -264,7 +264,7 @@ class SingleNodeProducerIntegrationTest {
         Path dataDir = tmp.resolve("rotate");
         KeyPair keyPair = new KeyManager().generateKeyPair();
         // Tiny segment forces rotation after a handful of events.
-        long tinySegment = io.onde.store.segment.SegmentHeader.SIZE + 4096L;
+        long tinySegment = io.onde.store.internal.segment.SegmentHeader.SIZE + 4096L;
 
         int n = 200;
         try (ProducerContext ctx =

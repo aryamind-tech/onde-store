@@ -24,6 +24,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.CRC32;
 
+import io.onde.store.internal.segment.BufferUnmapper;
+import io.onde.store.internal.segment.CorruptedSegmentException;
+import io.onde.store.internal.segment.SegmentHeader;
 /**
  * Fixed-size, append-only segment backed by a single {@link MappedByteBuffer}.
  *
