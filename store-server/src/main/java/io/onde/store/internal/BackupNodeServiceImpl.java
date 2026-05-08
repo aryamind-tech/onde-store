@@ -143,6 +143,17 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
      * is the correct behaviour: we must not accept replicated events after assuming primary role.
      */
     public void promote() {
+        // D43 / F-8: install the SegmentRotation lifecycle-event emitter on the underlying
+        // ProducerContext as part of the promotion sequence. Sequencing rationale:
+        //   1. By the time promote() is called, the prior primary has been declared dead by the
+        //      cluster coordinator and replication-receive on this backup is quiescent. Installing
+        //      the emitter cannot cause a follower-style emission because no replication event is
+        //      in-flight.
+        //   2. Install BEFORE flipping the promoted flag. Once promoted=true, client appends start
+        //      flowing through follower.writeEvent → ProducerContext.doWrite, which can trigger
+        //      rotation. The emitter must be in place by then.
+        // Idempotent — calling promote() multiple times re-installs the same emitter reference.
+        follower.enableLifecycleEmission();
         promoted.set(true);
     }
 

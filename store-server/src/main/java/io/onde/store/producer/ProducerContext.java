@@ -293,28 +293,47 @@ public final class ProducerContext implements AutoCloseable {
         byte[] schemaHash = new byte[EventHash.LENGTH]; // placeholder — schema registry lands later
         byte[] producerKeyFingerprint = KeyFingerprint.fingerprint(keyPair.getPublic());
 
-        ProducerContext ctx =
-                new ProducerContext(
-                        producerId,
-                        shardId,
-                        segments,
-                        cas,
-                        clock,
-                        signer,
-                        schemaHash,
-                        producerKeyFingerprint,
-                        fsyncMode,
-                        batchSize,
-                        dataDir,
-                        segmentSize,
-                        keyPair,
-                        listener);
-        // D43 / Q-LE-2: install the SegmentRotation lifecycle-event emitter. The emitter signs and
-        // CAS-publishes a SegmentRotation event at every rotation; it runs INLINE inside
-        // SegmentManager.rotate, so the lifecycle event becomes leaf 0 of the new segment with
-        // parent_hash linking back to the prior segment's last event.
-        segments.setRotationEmitter(ctx::emitSegmentRotationEvent);
-        return ctx;
+        // D43 / F-8: emitter is NOT installed here. ProducerContext.open is used for both primary
+        // and follower contexts; followers must NOT emit lifecycle events independently
+        // (canonical events arrive via replication). The primary's startup path
+        // ({@link io.onde.store.OndeNodeServer#start}) calls {@link #enableLifecycleEmission()}
+        // explicitly; backups call it during promote(). See SPEC_DECISIONS D43.6 / F-8.
+        return new ProducerContext(
+                producerId,
+                shardId,
+                segments,
+                cas,
+                clock,
+                signer,
+                schemaHash,
+                producerKeyFingerprint,
+                fsyncMode,
+                batchSize,
+                dataDir,
+                segmentSize,
+                keyPair,
+                listener);
+    }
+
+    /**
+     * Install the SegmentRotation lifecycle-event emitter on this context's
+     * {@link SegmentManager}. After this call, every rotation fires a signed SegmentRotation
+     * event into the new segment as leaf 0 (Q-LE-2 / Q-LE-3) and CAS-advances the chain head
+     * to that event's hash.
+     *
+     * <p>F-8 contract: this MUST only be called on a context that owns the producer chain — i.e.
+     * the active primary. Followers, while still replicating from a primary, must not emit; they
+     * persist replicated lifecycle events alongside regular events. During backup-to-primary
+     * promotion, install the emitter as part of the promotion sequence after the new primary
+     * has taken ownership of the chain head but before it accepts its first client write.
+     *
+     * <p>Idempotent: calling more than once just re-installs the same {@code this::emit} reference.
+     * Single-writer invariant — must be called from the same thread that drives writes (or before
+     * any writes start), since {@link SegmentManager#setRotationEmitter} is not thread-safe with
+     * concurrent {@code append}.
+     */
+    public void enableLifecycleEmission() {
+        segments.setRotationEmitter(this::emitSegmentRotationEvent);
     }
 
     /**
@@ -488,19 +507,13 @@ public final class ProducerContext implements AutoCloseable {
                                 + ". Network corruption or malicious producer suspected.");
             }
             byte[] encoded = OndeEventCodec.encode(event);
-            // D43: feed the leaf so the follower's per-segment Merkle tree mirrors the primary's.
-            // On the follower, the rotation emitter is NO_OP (lifecycle events arrive via
-            // replication, not local emission), so SegmentRotationOccurredException cannot be
-            // thrown here — but if a future change installs a follower-side emitter, the retry
-            // loop preserves correctness: skip this event and let the caller re-deliver.
-            try {
-                segments.appendWithLeaf(encoded, event.hash().toByteArray());
-            } catch (SegmentRotationOccurredException rotated) {
-                throw new ReplicationException(
-                        "follower-side rotation emitted a lifecycle event during replication "
-                                + "receive — replication path expects NO_OP emitter on followers. "
-                                + "Configuration error or unintended follower-side emission.");
-            }
+            // D43 / F-8: feed the leaf so the follower's per-segment Merkle tree mirrors the
+            // primary's. On a follower the SegmentManager's emitter is NO_OP (lifecycle events
+            // arrive via replication, not local emission), so SegmentRotationOccurredException
+            // cannot be thrown here. Catching it would mask a configuration error: if the
+            // follower's emitter is somehow non-NO_OP, lifecycle events would diverge between
+            // primary and follower chains.
+            segments.appendWithLeaf(encoded, event.hash().toByteArray());
             if (!cas.compareAndSwap(headKey, currentHead, event.hash())) {
                 throw new ReplicationException(
                         "follower CAS swap failed for event "

@@ -274,6 +274,10 @@ public final class OndeNodeServer implements AutoCloseable {
                         ProducerContext.DEFAULT_FSYNC_MODE,
                         ProducerContext.DEFAULT_BATCH_SIZE,
                         nodeHealth.asCorruptionListener());
+        // D43 / F-8: this node is the primary — install the SegmentRotation lifecycle-event
+        // emitter so every rotation produces an in-chain signed event. Backups skip this; their
+        // promote() path installs the emitter as part of the promotion sequence.
+        producer.enableLifecycleEmission();
 
         HybridLogicalClock clock = new HybridLogicalClock();
         GracePeriodManager gracePeriod = null;

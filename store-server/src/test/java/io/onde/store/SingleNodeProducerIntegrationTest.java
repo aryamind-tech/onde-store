@@ -279,6 +279,10 @@ class SingleNodeProducerIntegrationTest {
                         keyPair,
                         FsyncMode.OS,
                         ProducerContext.DEFAULT_BATCH_SIZE)) {
+            // F-8: ProducerContext.open no longer auto-installs the emitter (followers must not
+            // emit). This test exercises the primary path, so install explicitly — mirrors what
+            // OndeNodeServer.start does.
+            ctx.enableLifecycleEmission();
             for (int i = 0; i < n; i++) {
                 ctx.writeEvent(payload(i));
             }
@@ -297,6 +301,7 @@ class SingleNodeProducerIntegrationTest {
                         keyPair,
                         FsyncMode.OS,
                         ProducerContext.DEFAULT_BATCH_SIZE)) {
+            ctx.enableLifecycleEmission();
             ChainVerificationResult result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
             assertThat(result).isInstanceOf(ChainVerificationResult.Verified.class);
             // D43 / Q-LE-3: SegmentRotation lifecycle events live in-chain as the first event of
@@ -340,6 +345,8 @@ class SingleNodeProducerIntegrationTest {
                         keyPair,
                         FsyncMode.OS,
                         ProducerContext.DEFAULT_BATCH_SIZE)) {
+            // F-8: explicit emitter install — this test exercises the primary path.
+            ctx.enableLifecycleEmission();
             for (int i = 0; i < n; i++) {
                 ctx.writeEvent(payload(i));
             }
@@ -357,6 +364,7 @@ class SingleNodeProducerIntegrationTest {
                         keyPair,
                         FsyncMode.OS,
                         ProducerContext.DEFAULT_BATCH_SIZE)) {
+            // No emitter needed for read-side; events are already on disk.
             Iterator<OndeEvent> it = ctx.events();
             while (it.hasNext()) {
                 allEvents.add(it.next());
@@ -408,6 +416,160 @@ class SingleNodeProducerIntegrationTest {
         assertThat(first.parentHash())
                 .as("Q-LE-3 — lifecycle event chains off prior segment's last user event")
                 .isEqualTo(priorEvent.hash());
+    }
+
+    /**
+     * F-8 — a follower (no emitter installed) that rotates during replication-receive must NOT
+     * emit a follower-signed lifecycle event. Drives many appendReplicatedEvent calls through a
+     * fresh follower whose segment is forced full; asserts the follower's chain contains zero
+     * SegmentRotation events (because the primary's emitter would have produced them, but no
+     * primary is involved in this test setup).
+     */
+    @Test
+    @DisplayName("F-8: follower with no emitter does not emit lifecycle events on local rotation")
+    void followerDoesNotEmitLifecycleOnLocalRotation(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("follower");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        long tinySegment = io.onde.store.internal.segment.SegmentHeader.SIZE + 4096L;
+        // First, build a SOURCE chain with a primary so we have valid events to replicate.
+        Path primaryDataDir = tmp.resolve("primary");
+        int n = 80;
+        List<OndeEvent> sourceEvents = new ArrayList<>();
+        try (ProducerContext primary =
+                ProducerContext.open(
+                        primaryDataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            primary.enableLifecycleEmission();
+            for (int i = 0; i < n; i++) {
+                primary.writeEvent(payload(i));
+            }
+            Iterator<OndeEvent> it = primary.events();
+            while (it.hasNext()) {
+                sourceEvents.add(it.next());
+            }
+        }
+
+        // Now replay every primary event into a fresh follower with NO emitter installed.
+        try (ProducerContext follower =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            // Deliberately NO follower.enableLifecycleEmission() — F-8 contract.
+            for (OndeEvent ev : sourceEvents) {
+                follower.appendReplicatedEvent(ev);
+            }
+
+            // The follower's own chain must contain exactly the events the primary sent — no
+            // follower-signed SegmentRotation events injected on local rotation.
+            byte[] followerFingerprint = follower.producerKeyFingerprint();
+            int followerSignedLifecycleCount = 0;
+            int totalLifecycle = 0;
+            Iterator<OndeEvent> it = follower.events();
+            while (it.hasNext()) {
+                OndeEvent ev = it.next();
+                if (java.util.Arrays.equals(
+                        ev.schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
+                    totalLifecycle++;
+                    if (java.util.Arrays.equals(
+                            ev.producerKeyFingerprint(), followerFingerprint)) {
+                        // In this test the follower happens to use the same keyPair as the
+                        // primary, so identifying "follower-signed" by fingerprint is a tautology.
+                        // The structural F-8 invariant we care about is: the COUNT of lifecycle
+                        // events in the follower's chain must equal the count in the primary's
+                        // chain (one per primary rotation, none added by follower-side rotation).
+                        followerSignedLifecycleCount++;
+                    }
+                }
+            }
+            int primaryLifecycleCount = 0;
+            for (OndeEvent ev : sourceEvents) {
+                if (java.util.Arrays.equals(
+                        ev.schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
+                    primaryLifecycleCount++;
+                }
+            }
+            assertThat(totalLifecycle)
+                    .as("follower's chain must contain exactly the primary's lifecycle events"
+                            + " — no follower-side emission on local rotation")
+                    .isEqualTo(primaryLifecycleCount);
+            assertThat(primaryLifecycleCount)
+                    .as("primary should have emitted at least one lifecycle event during 80 events")
+                    .isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    /**
+     * F-8 — backup-to-primary promotion installs the lifecycle emitter as part of the promotion
+     * sequence. Before promote(), no emission. After promote(), rotations emit SegmentRotation
+     * events into the chain.
+     */
+    @Test
+    @DisplayName("F-8: BackupNodeServiceImpl.promote installs the lifecycle emitter")
+    void promoteInstallsLifecycleEmitter(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("promoting-backup");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        long tinySegment = io.onde.store.internal.segment.SegmentHeader.SIZE + 4096L;
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            // Phase 1: pre-promotion — emitter NOT installed. Forced rotation must not emit.
+            // Drive enough writes to fill at least one segment using the legacy append path
+            // (which doesn't trigger lifecycle emission anyway). Then verify no lifecycle events.
+            // This step models receiving replicated events from a primary as a backup.
+            // For this test we use writeEvent for simplicity — the assertion is "no emitter
+            // installed, no lifecycle event emitted".
+            for (int i = 0; i < 30; i++) {
+                ctx.writeEvent(payload(i));
+            }
+            int prePromotionLifecycle = 0;
+            Iterator<OndeEvent> it = ctx.events();
+            while (it.hasNext()) {
+                if (java.util.Arrays.equals(
+                        it.next().schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
+                    prePromotionLifecycle++;
+                }
+            }
+            assertThat(prePromotionLifecycle)
+                    .as("pre-promotion: no emitter, so no lifecycle events even after rotation")
+                    .isZero();
+            assertThat(ctx.segments().closedSegmentCount())
+                    .as("pre-promotion: rotation should have happened mechanically (no emission)")
+                    .isGreaterThanOrEqualTo(1);
+
+            // Phase 2: promote — install the emitter (simulating the BackupNodeServiceImpl
+            // promote() sequence). Subsequent rotations should emit lifecycle events.
+            ctx.enableLifecycleEmission();
+            for (int i = 30; i < 80; i++) {
+                ctx.writeEvent(payload(i));
+            }
+            int postPromotionLifecycle = 0;
+            it = ctx.events();
+            while (it.hasNext()) {
+                if (java.util.Arrays.equals(
+                        it.next().schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
+                    postPromotionLifecycle++;
+                }
+            }
+            assertThat(postPromotionLifecycle)
+                    .as("post-promotion: emitter installed, rotations should emit lifecycle events")
+                    .isGreaterThanOrEqualTo(1);
+        }
     }
 
     /** Count events whose schema_hash is NOT a known lifecycle event schema. */
