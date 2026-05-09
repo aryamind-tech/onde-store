@@ -41,9 +41,14 @@ import org.rocksdb.WriteOptions;
  * RocksDB-backed compare-and-swap state store. Holds these column families:
  *
  * <ul>
- *   <li>{@code cf_heads} — current head {@link EventHash} per {@code "producerId/shardId"} key.
- *       Updated only via {@link #compareAndSwap(String, EventHash, EventHash)}, the mechanism
- *       behind invariant I2 (no chain break after ack) and I4 (no double primary per shard).
+ *   <li>{@code cf_heads} — current head per {@code "producerId/shardId"} key. Variable-length
+ *       value: 32 bytes (legacy hash-only, written by {@link #compareAndSwap(String, EventHash,
+ *       EventHash)}) OR 48 bytes (full {@link io.onde.sdk.persistence.ChainHead} triple — hash +
+ *       producerSeq + hlc — written by {@link #compareAndSwapTriple} per D47.3 / 09.11.1). Read
+ *       via {@link #getHead(String, int)} (hash only, both layouts) or {@link #getHeadTriple}
+ *       (full triple, legacy entries surface seq=0/hlc=0). Updated only via the two CAS methods,
+ *       the mechanism behind invariant I2 (no chain break after ack) and I4 (no double primary
+ *       per shard).
  *   <li>{@code cf_dedup} — idempotency-token → resulting event hash, the index behind invariant I3
  *       (no duplicate ack per idempotency token). Mutated only via {@link #putDedupEntry(byte[],
  *       EventHash)}, an atomic put-if-absent.
@@ -202,11 +207,30 @@ public class CasStore implements AutoCloseable {
         byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
         try (Transaction tx = db.beginTransaction(writeOptions)) {
             byte[] current = tx.getForUpdate(readOptions, headsCf, keyBytes, /* exclusive */ true);
-            EventHash currentHash = current == null ? EventHash.GENESIS : new EventHash(current);
+            EventHash currentHash;
+            if (current == null) {
+                currentHash = EventHash.GENESIS;
+            } else if (current.length == EventHash.LENGTH) {
+                currentHash = new EventHash(current);
+            } else if (current.length == EventHash.LENGTH + 16) {
+                // Triple-mode entry written by compareAndSwapTriple (D47.3 / 09.11.1). Legacy
+                // hash-only callers see only the leading hash; seq + hlc are intentionally
+                // discarded on the write below, since this caller didn't supply replacements.
+                byte[] hashBytes = new byte[EventHash.LENGTH];
+                System.arraycopy(current, 0, hashBytes, 0, EventHash.LENGTH);
+                currentHash = new EventHash(hashBytes);
+            } else {
+                tx.rollback();
+                throw new CasStoreException(
+                        "Corrupt cf_heads value for " + key + ": unexpected length " + current.length);
+            }
             if (!currentHash.equals(expectedHash)) {
                 tx.rollback();
                 return false;
             }
+            // Legacy path writes 32-byte hash-only value. A subsequent getHeadTriple read of this
+            // entry surfaces a best-effort triple (seq=0, hlc=0), matching the pre-09.11.1
+            // contract for callers that never wrote the triple.
             tx.put(headsCf, keyBytes, newHash.toByteArray());
             try {
                 tx.commit();
@@ -225,16 +249,150 @@ public class CasStore implements AutoCloseable {
     /**
      * Read the current head at the given producer / shard. Returns {@link EventHash#GENESIS} when
      * no head has ever been written.
+     *
+     * <p>The cf_heads value is variable length (32 or 48 bytes — see {@link #compareAndSwapTriple}
+     * and {@link #getHeadTriple}). This method always returns the leading 32-byte hash regardless
+     * of which write path produced the entry, preserving the legacy hash-only contract.
      */
     public EventHash getHead(String producerId, int shardId) {
         ensureOpen();
         try {
             byte[] value =
                     db.get(headsCf, headKey(producerId, shardId).getBytes(StandardCharsets.UTF_8));
-            return value == null ? EventHash.GENESIS : new EventHash(value);
+            if (value == null) {
+                return EventHash.GENESIS;
+            }
+            // Triple-mode entries (48 bytes) carry the hash in the leading 32 bytes.
+            if (value.length == EventHash.LENGTH) {
+                return new EventHash(value);
+            }
+            if (value.length == EventHash.LENGTH + 16) {
+                byte[] hashBytes = new byte[EventHash.LENGTH];
+                System.arraycopy(value, 0, hashBytes, 0, EventHash.LENGTH);
+                return new EventHash(hashBytes);
+            }
+            throw new CasStoreException(
+                    "Corrupt cf_heads value for "
+                            + headKey(producerId, shardId)
+                            + ": unexpected length "
+                            + value.length);
         } catch (RocksDBException e) {
             throw new CasStoreException("getHead failed", e);
         }
+    }
+
+    /**
+     * Triple-aware read for the SDK chain-head adapter (D47.3). Returns the full {@link ChainHead}
+     * triple (hash + producerSeq + hlc) for the producer / shard, or {@link Optional#empty()} when
+     * no head has ever been written.
+     *
+     * <p>Backward compatible: if the on-disk value was written by the legacy
+     * {@link #compareAndSwap(String, EventHash, EventHash)} path (32 bytes — hash only), this
+     * method synthesises a triple with {@code producerSeq = 0} and {@code hlc = 0}. New writers
+     * SHOULD use {@link #compareAndSwapTriple} so subsequent reads carry real seq + hlc.
+     */
+    public Optional<io.onde.sdk.persistence.ChainHead> getHeadTriple(
+            String producerId, int shardId) {
+        ensureOpen();
+        try {
+            byte[] value =
+                    db.get(headsCf, headKey(producerId, shardId).getBytes(StandardCharsets.UTF_8));
+            if (value == null) {
+                return Optional.empty();
+            }
+            return Optional.of(decodeHeadValue(value, headKey(producerId, shardId)));
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getHeadTriple failed", e);
+        }
+    }
+
+    /**
+     * Triple-aware compare-and-swap for the SDK chain-head adapter (D47.3). Atomically replaces the
+     * head at {@code key} with the full {@code next} triple, but only if the current on-disk hash
+     * equals {@code expected.hash()}. seq + hlc on {@code expected} are NOT compared — they are
+     * informational and may be best-effort zero on legacy entries; the CAS contract is hash-based
+     * to preserve compatibility with the legacy {@link #compareAndSwap(String, EventHash, EventHash)}
+     * path that may have written the prior value.
+     *
+     * <p>Writes a 48-byte value layout:
+     *
+     * <pre>
+     *   [0  .. 32)  next.hash().toByteArray()
+     *   [32 .. 40)  uint64 BE — next.producerSeq()
+     *   [40 .. 48)  int64 BE  — next.hlc()
+     * </pre>
+     *
+     * @return {@code true} on success, {@code false} if the on-disk hash did not match
+     *     {@code expected.hash()} or another transaction committed a conflicting write
+     */
+    public boolean compareAndSwapTriple(
+            String key,
+            io.onde.sdk.persistence.ChainHead expected,
+            io.onde.sdk.persistence.ChainHead next) {
+        ensureOpen();
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(expected, "expected");
+        Objects.requireNonNull(next, "next");
+        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
+        try (Transaction tx = db.beginTransaction(writeOptions)) {
+            byte[] current = tx.getForUpdate(readOptions, headsCf, keyBytes, /* exclusive */ true);
+            EventHash currentHash;
+            if (current == null) {
+                currentHash = EventHash.GENESIS;
+            } else if (current.length == EventHash.LENGTH) {
+                currentHash = new EventHash(current);
+            } else if (current.length == EventHash.LENGTH + 16) {
+                byte[] hashBytes = new byte[EventHash.LENGTH];
+                System.arraycopy(current, 0, hashBytes, 0, EventHash.LENGTH);
+                currentHash = new EventHash(hashBytes);
+            } else {
+                tx.rollback();
+                throw new CasStoreException(
+                        "Corrupt cf_heads value for " + key + ": unexpected length " + current.length);
+            }
+            if (!currentHash.equals(expected.hash())) {
+                tx.rollback();
+                return false;
+            }
+            tx.put(headsCf, keyBytes, encodeHeadTriple(next));
+            try {
+                tx.commit();
+                return true;
+            } catch (RocksDBException e) {
+                if (isConflict(e)) {
+                    return false;
+                }
+                throw e;
+            }
+        } catch (RocksDBException e) {
+            throw new CasStoreException("compareAndSwapTriple failed for key " + key, e);
+        }
+    }
+
+    private static byte[] encodeHeadTriple(io.onde.sdk.persistence.ChainHead head) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(EventHash.LENGTH + 16);
+        buf.put(head.hash().toByteArray());
+        buf.putLong(head.producerSeq());
+        buf.putLong(head.hlc());
+        return buf.array();
+    }
+
+    private static io.onde.sdk.persistence.ChainHead decodeHeadValue(byte[] value, String key) {
+        if (value.length == EventHash.LENGTH) {
+            // Legacy hash-only entry: synthesise a best-effort triple with seq=0, hlc=0.
+            return new io.onde.sdk.persistence.ChainHead(new EventHash(value), 0L, 0L);
+        }
+        if (value.length == EventHash.LENGTH + 16) {
+            byte[] hashBytes = new byte[EventHash.LENGTH];
+            System.arraycopy(value, 0, hashBytes, 0, EventHash.LENGTH);
+            java.nio.ByteBuffer buf =
+                    java.nio.ByteBuffer.wrap(value, EventHash.LENGTH, 16);
+            long seq = buf.getLong();
+            long hlc = buf.getLong();
+            return new io.onde.sdk.persistence.ChainHead(new EventHash(hashBytes), seq, hlc);
+        }
+        throw new CasStoreException(
+                "Corrupt cf_heads value for " + key + ": unexpected length " + value.length);
     }
 
     /**

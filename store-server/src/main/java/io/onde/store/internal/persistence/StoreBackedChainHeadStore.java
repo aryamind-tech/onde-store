@@ -10,7 +10,6 @@
  */
 package io.onde.store.internal.persistence;
 
-import io.onde.protocol.event.EventHash;
 import io.onde.sdk.persistence.ChainHead;
 import io.onde.sdk.persistence.ChainHeadStore;
 import io.onde.store.cas.CasStore;
@@ -18,32 +17,39 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Store-backed implementation of {@link ChainHeadStore} (D47.3, prompt 09.11). Adapts the existing
- * {@link CasStore#getHead} / {@link CasStore#compareAndSwap} API on the {@code cf_heads} column
- * family — does NOT introduce a parallel CF.
+ * Store-backed implementation of {@link ChainHeadStore} (D47.3, prompt 09.11; corrected by
+ * 09.11.1). Adapts the {@code cf_heads} column family on {@link CasStore} via the
+ * triple-aware {@link CasStore#compareAndSwapTriple} / {@link CasStore#getHeadTriple} methods so
+ * the full {@link ChainHead} triple — hash + {@code producerSeq} + {@code hlc} — round-trips
+ * across writes.
  *
- * <h2>v0.1.0 simplification — seq + HLC are best-effort</h2>
+ * <h2>09.11.1 correction (was: best-effort zero)</h2>
  *
- * <p>The underlying {@code cf_heads} column family stores only the {@link EventHash}; the {@link
- * ChainHead#producerSeq()} and {@link ChainHead#hlc()} fields are not tracked by Onde Store on a
- * per-head basis (the values are derivable from the segment store, but at significant read cost).
- * For Store-backed deployments the runtime tracks seq + HLC separately — typically via the
- * producer's own state or directly from the segment store. The {@code ChainHead} returned from
- * {@link #getHead} therefore carries the authoritative {@code hash} and zero for {@code
- * producerSeq} / {@code hlc}; callers SHOULD treat those fields as informational only.
+ * <p>The original 09.11 implementation returned {@code producerSeq = 0} and {@code hlc = 0} from
+ * {@link #getHead}, on the rationale that the values were derivable from the segment store. That
+ * was a deviation: {@code ProducerInvoker} reads {@code prev.producerSeq()} and computes
+ * {@code prev.producerSeq() + 1} for the next head. With the zero placeholder, every Store-backed
+ * write produced a {@code ChainHead} with {@code producerSeq = 1}, breaking the per-producer
+ * monotonic-sequence invariant ChainHead documents. 09.11.1 wires the triple through to
+ * {@code cf_heads} via the new {@link CasStore#compareAndSwapTriple} method.
  *
- * <p>This is a deliberate trade-off: D47.3 forbids a parallel column family, and tracking the
- * triple in a sidecar CF would duplicate state already implicit in the segment store. Embedded
- * deployments via {@code EmbeddedChainHeadStore} keep the full triple because they have no segment
- * store to derive from.
+ * <h2>cf_heads layout</h2>
+ *
+ * <p>{@code cf_heads} now stores variable-length values: 48 bytes for entries written through
+ * this class (full triple), 32 bytes for entries written through the legacy hash-only
+ * {@link CasStore#compareAndSwap(String, io.onde.protocol.event.EventHash,
+ * io.onde.protocol.event.EventHash)} path (used by {@code ProducerContext}, the server-side
+ * native producer that does not need the triple). Both readers are tolerant of either width: the
+ * legacy reader returns just the hash; the triple reader returns hash + zero seq/hlc on legacy
+ * entries.
  *
  * <h2>CAS contract</h2>
  *
- * <p>{@link #compareAndSwap} reduces to a hash-based CAS on the existing {@code cf_heads} CF — the
- * {@code expected} and {@code next} {@link ChainHead#hash()} fields are the only inputs that affect
- * the swap outcome. The seq/hlc fields are written through to the new on-disk head value
- * conceptually but in practice are not persisted (see above). Concurrent writers see the same
- * {@code false} return as they would from the underlying {@link CasStore#compareAndSwap}.
+ * <p>{@link #compareAndSwap} delegates to {@link CasStore#compareAndSwapTriple}. The CAS check is
+ * hash-based — only {@code expected.hash()} is compared against the on-disk hash — because the
+ * SDK is the only writer that supplies seq + hlc, and a mixed-mode deployment where the legacy
+ * path wrote the prior entry would otherwise spuriously fail every CAS attempt. Concurrent
+ * writers see the same {@code false} return as they would from the underlying CAS.
  */
 public final class StoreBackedChainHeadStore implements ChainHeadStore {
 
@@ -55,13 +61,7 @@ public final class StoreBackedChainHeadStore implements ChainHeadStore {
 
     @Override
     public Optional<ChainHead> getHead(String producerId, int shardId) {
-        EventHash hash = cas.getHead(producerId, shardId);
-        if (hash.equals(EventHash.GENESIS)) {
-            return Optional.empty();
-        }
-        // Per the v0.1.0 simplification documented above: seq + hlc are zero. Callers requiring
-        // accurate values consult the segment store directly.
-        return Optional.of(new ChainHead(hash, 0L, 0L));
+        return cas.getHeadTriple(producerId, shardId);
     }
 
     @Override
@@ -70,6 +70,6 @@ public final class StoreBackedChainHeadStore implements ChainHeadStore {
         Objects.requireNonNull(expected, "expected");
         Objects.requireNonNull(next, "next");
         String key = CasStore.headKey(producerId, shardId);
-        return cas.compareAndSwap(key, expected.hash(), next.hash());
+        return cas.compareAndSwapTriple(key, expected, next);
     }
 }

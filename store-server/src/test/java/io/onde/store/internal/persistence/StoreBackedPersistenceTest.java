@@ -40,11 +40,61 @@ class StoreBackedPersistenceTest {
             ChainHead next = new ChainHead(h, 5L, 100L);
             assertThat(store.compareAndSwap("p", 0, ChainHead.GENESIS, next)).isTrue();
 
-            // Hash round-trips; seq + hlc are not persisted in v0.1.0 (documented best-effort).
+            // 09.11.1: seq + hlc now round-trip alongside hash via cf_heads triple-mode entries.
             ChainHead read = store.getHead("p", 0).orElseThrow();
+            assertThat(read.hash()).isEqualTo(h);
+            assertThat(read.producerSeq()).isEqualTo(5L);
+            assertThat(read.hlc()).isEqualTo(100L);
+        }
+    }
+
+    @Test
+    void chainHeadProducerInvokerStyleSequenceAdvances(@TempDir Path tmp) {
+        // Parity test (09.11.1): mimic ProducerInvoker's read-modify-write loop and assert that
+        // producerSeq advances monotonically across writes — the original 09.11 deviation 5 was
+        // that getHead returned producerSeq=0 unconditionally, so every write computed
+        // prev.producerSeq()+1 = 1.
+        try (CasStore cas = new CasStore(tmp)) {
+            StoreBackedChainHeadStore store = new StoreBackedChainHeadStore(cas);
+            int writes = 5;
+            for (int i = 0; i < writes; i++) {
+                ChainHead prev = store.getHead("producer-x", 0).orElse(ChainHead.GENESIS);
+                EventHash newHash = new EventHash(hashOf(i));
+                long hlc = 1000L + i;
+                ChainHead next = new ChainHead(newHash, prev.producerSeq() + 1, hlc);
+                assertThat(store.compareAndSwap("producer-x", 0, prev, next)).isTrue();
+            }
+            ChainHead head = store.getHead("producer-x", 0).orElseThrow();
+            assertThat(head.producerSeq()).isEqualTo((long) writes);
+            assertThat(head.hlc()).isEqualTo(1000L + (writes - 1));
+        }
+    }
+
+    @Test
+    void chainHeadLegacyHashOnlyEntryReadsAsZeroTriple(@TempDir Path tmp) {
+        // Backward compat: an entry written via the legacy hash-only CasStore.compareAndSwap
+        // (used by ProducerContext) is read as a best-effort triple with seq=0, hlc=0.
+        try (CasStore cas = new CasStore(tmp)) {
+            EventHash h = new EventHash(repeated((byte) 0x77));
+            // Write via the legacy path directly on CasStore.
+            assertThat(cas.compareAndSwap(CasStore.headKey("legacy", 0), EventHash.GENESIS, h))
+                    .isTrue();
+
+            StoreBackedChainHeadStore store = new StoreBackedChainHeadStore(cas);
+            ChainHead read = store.getHead("legacy", 0).orElseThrow();
             assertThat(read.hash()).isEqualTo(h);
             assertThat(read.producerSeq()).isZero();
             assertThat(read.hlc()).isZero();
+
+            // And the SDK CAS path can still take over from a legacy entry: the CAS check is
+            // hash-based, so a triple write with the legacy hash as expected succeeds.
+            EventHash h2 = new EventHash(repeated((byte) 0x88));
+            ChainHead next = new ChainHead(h2, 7L, 999L);
+            assertThat(store.compareAndSwap("legacy", 0, read, next)).isTrue();
+            ChainHead afterTakeover = store.getHead("legacy", 0).orElseThrow();
+            assertThat(afterTakeover.hash()).isEqualTo(h2);
+            assertThat(afterTakeover.producerSeq()).isEqualTo(7L);
+            assertThat(afterTakeover.hlc()).isEqualTo(999L);
         }
     }
 
