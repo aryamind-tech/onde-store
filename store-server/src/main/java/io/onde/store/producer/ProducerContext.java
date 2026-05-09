@@ -316,16 +316,15 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     /**
-     * Install the SegmentRotation lifecycle-event emitter on this context's
-     * {@link SegmentManager}. After this call, every rotation fires a signed SegmentRotation
-     * event into the new segment as leaf 0 (Q-LE-2 / Q-LE-3) and CAS-advances the chain head
-     * to that event's hash.
+     * Install the SegmentRotation lifecycle-event emitter on this context's {@link SegmentManager}.
+     * After this call, every rotation fires a signed SegmentRotation event into the new segment as
+     * leaf 0 (Q-LE-2 / Q-LE-3) and CAS-advances the chain head to that event's hash.
      *
      * <p>F-8 contract: this MUST only be called on a context that owns the producer chain — i.e.
      * the active primary. Followers, while still replicating from a primary, must not emit; they
      * persist replicated lifecycle events alongside regular events. During backup-to-primary
-     * promotion, install the emitter as part of the promotion sequence after the new primary
-     * has taken ownership of the chain head but before it accepts its first client write.
+     * promotion, install the emitter as part of the promotion sequence after the new primary has
+     * taken ownership of the chain head but before it accepts its first client write.
      *
      * <p>Idempotent: calling more than once just re-installs the same {@code this::emit} reference.
      * Single-writer invariant — must be called from the same thread that drives writes (or before

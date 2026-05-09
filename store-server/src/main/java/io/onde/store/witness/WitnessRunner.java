@@ -126,7 +126,12 @@ public final class WitnessRunner {
                         // after it drains the event source.
                         .setFromHash(ByteString.copyFromUtf8("")) // overwritten
                         .build();
-        NativeProofGenerator generator = new NativeProofGenerator(signingKey, toHlc, analysisFlags);
+        // D43 / D43.8: pass the CasStore + shardId so the generator can emit multi-segment proofs
+        // (per-segment anchors + leaf-prefixed inclusion paths) when the proof range crosses
+        // rotation boundaries. Single-segment proofs continue to use the legacy encoding (D43.5).
+        NativeProofGenerator generator =
+                new NativeProofGenerator(
+                        signingKey, toHlc, analysisFlags, ctx.cas(), ctx.shardId());
         OndeWitnessProof proof = generator.generate(subject, source);
         OwpFileWriter.write(proof, outputFile);
         return proof;

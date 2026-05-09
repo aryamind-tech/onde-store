@@ -25,11 +25,21 @@ import io.onde.protocol.producer.WriteResult;
 import io.onde.sdk.EventSigner;
 import io.onde.store.cas.CasStore;
 import io.onde.store.crypto.KeyManager;
+import io.onde.store.internal.witness.NativeProofGenerator;
+import io.onde.store.internal.witness.OndeStoreEventSource;
 import io.onde.store.producer.ProducerContext;
 import io.onde.store.segment.OndeSegment;
+import io.onde.store.witness.analysis.AnalysisFlag;
+import io.onde.verify.OwpFile;
+import io.onde.verify.OwpFileReader;
+import io.onde.verify.OwpVerifier;
+import io.onde.verify.VerificationReport;
 import io.onde.verify.chain.ChainVerificationResult;
 import io.onde.verify.chain.ChainVerifier;
 import io.onde.verify.crypto.SignatureVerifier;
+import io.onde.verify.spec.OndeWitnessProof;
+import io.onde.verify.spec.ProofSubject;
+import io.onde.verify.spec.SchemaRegistry;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.file.Path;
@@ -419,9 +429,9 @@ class SingleNodeProducerIntegrationTest {
     }
 
     /**
-     * F-8 — a follower (no emitter installed) that rotates during replication-receive must NOT
-     * emit a follower-signed lifecycle event. Drives many appendReplicatedEvent calls through a
-     * fresh follower whose segment is forced full; asserts the follower's chain contains zero
+     * F-8 — a follower (no emitter installed) that rotates during replication-receive must NOT emit
+     * a follower-signed lifecycle event. Drives many appendReplicatedEvent calls through a fresh
+     * follower whose segment is forced full; asserts the follower's chain contains zero
      * SegmentRotation events (because the primary's emitter would have produced them, but no
      * primary is involved in this test setup).
      */
@@ -480,8 +490,7 @@ class SingleNodeProducerIntegrationTest {
                 if (java.util.Arrays.equals(
                         ev.schemaHash(), LifecycleSchemaHashes.SEGMENT_ROTATION)) {
                     totalLifecycle++;
-                    if (java.util.Arrays.equals(
-                            ev.producerKeyFingerprint(), followerFingerprint)) {
+                    if (java.util.Arrays.equals(ev.producerKeyFingerprint(), followerFingerprint)) {
                         // In this test the follower happens to use the same keyPair as the
                         // primary, so identifying "follower-signed" by fingerprint is a tautology.
                         // The structural F-8 invariant we care about is: the COUNT of lifecycle
@@ -499,8 +508,9 @@ class SingleNodeProducerIntegrationTest {
                 }
             }
             assertThat(totalLifecycle)
-                    .as("follower's chain must contain exactly the primary's lifecycle events"
-                            + " — no follower-side emission on local rotation")
+                    .as(
+                            "follower's chain must contain exactly the primary's lifecycle events"
+                                    + " — no follower-side emission on local rotation")
                     .isEqualTo(primaryLifecycleCount);
             assertThat(primaryLifecycleCount)
                     .as("primary should have emitted at least one lifecycle event during 80 events")
@@ -569,6 +579,106 @@ class SingleNodeProducerIntegrationTest {
             assertThat(postPromotionLifecycle)
                     .as("post-promotion: emitter installed, rotations should emit lifecycle events")
                     .isGreaterThanOrEqualTo(1);
+        }
+    }
+
+    /**
+     * D43 / D43.8 — end-to-end multi-segment proof generation. Drives writes that span multiple
+     * segments via tiny segment files, generates a NativeProofGenerator multi-segment proof over
+     * the full HLC range, and verifies it round-trips through OwpVerifier.
+     */
+    @Test
+    @DisplayName("D43.8: NativeProofGenerator emits multi-segment proof that verifies end-to-end")
+    void multiSegmentProofRoundTripsThroughVerifier(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("multi-seg-proof");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        long tinySegment = io.onde.store.internal.segment.SegmentHeader.SIZE + 4096L;
+
+        int n = 80;
+        long lastHlc;
+        OndeEvent firstEvent;
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            ctx.enableLifecycleEmission();
+            firstEvent = ctx.writeEvent(payload(0));
+            OndeEvent lastEvent = firstEvent;
+            for (int i = 1; i < n; i++) {
+                lastEvent = ctx.writeEvent(payload(i));
+            }
+            assertThat(ctx.segments().closedSegmentCount())
+                    .as("multi-segment requires at least one rotation")
+                    .isGreaterThanOrEqualTo(1);
+            lastHlc = lastEvent.hlc();
+
+            // Generate a multi-segment proof spanning the full chain.
+            OndeStoreEventSource source =
+                    new OndeStoreEventSource(
+                            ctx, keyPair.getPublic(), SchemaRegistry.getDefaultInstance());
+            ProofSubject subject =
+                    ProofSubject.newBuilder()
+                            .setLog("multi-seg")
+                            .setProducerId(PRODUCER_ID)
+                            .setFromHlc(firstEvent.hlc())
+                            .setToHlc(lastHlc)
+                            .build();
+            NativeProofGenerator gen =
+                    new NativeProofGenerator(
+                            keyPair.getPrivate(),
+                            lastHlc,
+                            java.util.EnumSet.noneOf(AnalysisFlag.class),
+                            ctx.cas(),
+                            SHARD_ID);
+            OndeWitnessProof proof = gen.generate(subject, source);
+
+            // Multi-segment shape: anchors > 2 (genesis + at least one sealed-segment root + last).
+            assertThat(proof.getChainProof().getAnchorsCount())
+                    .as("multi-segment proof must have ≥ 3 anchors")
+                    .isGreaterThanOrEqualTo(3);
+            assertThat(proof.getChainProof().getMerklePathsCount())
+                    .isEqualTo(proof.getChainProof().getAnchorsCount() - 1);
+            // Last path is empty (final segment is full-audit on its slice). Earlier paths have
+            // the D43.8 leaf-prefix (≥ 32 bytes).
+            int lastIdx = proof.getChainProof().getMerklePathsCount() - 1;
+            assertThat(proof.getChainProof().getMerklePaths(lastIdx).isEmpty())
+                    .as("last segment's path must be empty (full-audit)")
+                    .isTrue();
+            for (int p = 0; p < lastIdx; p++) {
+                assertThat(proof.getChainProof().getMerklePaths(p).size())
+                        .as("path %d must contain at least the 32-byte leaf prefix", p)
+                        .isGreaterThanOrEqualTo(32);
+            }
+
+            // Round-trip through the verifier.
+            byte[] framed = io.onde.verify.gen.OwpFileWriter.encode(proof);
+            OwpFile parsed = OwpFileReader.parse(framed);
+            VerificationReport report = OwpVerifier.verify(parsed);
+            String failureDetail =
+                    report.failure() == null
+                            ? "(none)"
+                            : report.failure().check()
+                                    + " :: "
+                                    + report.failure().reason()
+                                    + " @ "
+                                    + report.failure().attribution();
+            assertThat(report.result())
+                    .as(
+                            "multi-segment proof must verify cleanly through OwpVerifier; "
+                                    + "failure: "
+                                    + failureDetail
+                                    + "; anchors="
+                                    + proof.getChainProof().getAnchorsCount()
+                                    + "; paths="
+                                    + proof.getChainProof().getMerklePathsCount())
+                    .isEqualTo(VerificationReport.Result.VERIFIED);
+            assertThat(report.checks().get("merkle_inclusion"))
+                    .isEqualTo(VerificationReport.CheckStatus.PASS);
         }
     }
 
