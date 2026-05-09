@@ -58,9 +58,11 @@ import java.util.function.Function;
  *
  * <h2>TLS</h2>
  *
- * <p>If {@link OndeNodeServerConfig#tlsEnabled()} is {@code true} this constructor refuses to start
- * until mTLS wiring lands in a later prompt. Plaintext is dev-only; production configs should set
- * the flag to {@code true} so the absence of certificates is loud rather than silent.
+ * <p>When {@link OndeNodeServerConfig#tlsEnabled()} is {@code true} the server builds (or loads) a
+ * self-signed ECDSA P-256 X.509 cert at {@code {dataDir}/keys/node.crt} per D46.1, opens the
+ * node-trust log under {@code {dataDir}/node-trust/} per D46.3, and configures the gRPC server's
+ * Netty {@code SslContext} via {@link io.onde.store.internal.crypto.MtlsHandshake} (D46, prompt
+ * 09.10). When {@code false}, plaintext gRPC is used and a warning is emitted on stderr.
  */
 public final class OndeNodeServer implements AutoCloseable {
 
@@ -255,10 +257,48 @@ public final class OndeNodeServer implements AutoCloseable {
             CoordinationStore migrationCoord)
             throws IOException {
         Objects.requireNonNull(config, "config");
+
+        // mTLS preflight (D46.8). When tlsEnabled=true we ensure the per-node X.509 cert exists
+        // (or generate it), build the trust store from the persisted log, and assemble the
+        // SslContext for the gRPC server. When tlsEnabled=false we proceed plaintext but warn so
+        // production deployments don't accidentally launch unencrypted.
+        io.grpc.netty.shaded.io.netty.handler.ssl.SslContext sslContext = null;
+        io.onde.store.internal.crypto.NodeTrustStore trustStore = null;
         if (config.tlsEnabled()) {
-            throw new IllegalStateException(
-                    "TLS support is not yet wired up — set tlsEnabled=false for dev or wait"
-                            + " for the mTLS prompt");
+            try {
+                io.onde.store.crypto.TlsConfig tlsCfg = config.effectiveTlsConfig();
+                io.onde.store.internal.crypto.NodeCertManager certManager =
+                        io.onde.store.internal.crypto.NodeCertManager.loadOrCreate(
+                                config.dataDir(),
+                                config.nodeId(),
+                                tlsCfg.clusterId(),
+                                tlsCfg.certValidity());
+                io.onde.store.internal.crypto.NodeIdentity identity =
+                        io.onde.store.internal.crypto.NodeIdentity.fromKeyPair(config.keyPair());
+                io.onde.store.internal.crypto.NodeTrustLog trustLog =
+                        io.onde.store.internal.crypto.NodeTrustLog.open(
+                                config.dataDir(), identity, new HybridLogicalClock());
+                trustStore = io.onde.store.internal.crypto.NodeTrustStore.build(trustLog);
+                io.onde.store.internal.crypto.MtlsHandshake handshake =
+                        io.onde.store.internal.crypto.MtlsHandshake.create(
+                                certManager, trustStore, tlsCfg, config.nodeId());
+                sslContext = handshake.serverContext();
+            } catch (java.io.IOException e) {
+                throw new IOException(
+                        "mTLS preflight failed for node "
+                                + config.nodeId()
+                                + " — check that "
+                                + config.dataDir()
+                                + "/keys/ is writable and any existing node.crt/node.key are valid"
+                                + " PEM-encoded ECDSA P-256: "
+                                + e.getMessage(),
+                        e);
+            }
+        } else {
+            System.err.printf(
+                    "[mtls] tlsEnabled=false on node %s — gRPC traffic is plaintext. Production"
+                            + " deployments should set tlsEnabled=true.%n",
+                    config.nodeId());
         }
 
         // Operational guards (prompt 02.08) — created BEFORE the producer so the corruption
@@ -402,6 +442,9 @@ public final class OndeNodeServer implements AutoCloseable {
                     NettyServerBuilder.forPort(config.port())
                             .addService(service)
                             .executor(handlerExecutor);
+            if (sslContext != null) {
+                serverBuilder.sslContext(sslContext);
+            }
             if (migrationService != null) {
                 serverBuilder.addService(migrationService);
             }

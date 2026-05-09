@@ -10,6 +10,7 @@
  */
 package io.onde.store.internal.crypto;
 
+import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.netty.handler.ssl.ClientAuth;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import io.grpc.netty.shaded.io.netty.handler.ssl.SslContextBuilder;
@@ -113,20 +114,28 @@ public final class MtlsHandshake {
                 clock);
     }
 
-    /** Server-role {@link SslContext} (gRPC server). Requires client auth. */
+    /**
+     * Server-role {@link SslContext} (gRPC server). Requires client auth and is wrapped through
+     * {@link GrpcSslContexts#configure} so ALPN + HTTP/2 are negotiated as gRPC requires.
+     */
     public SslContext serverContext() throws SSLException {
-        return SslContextBuilder.forServer(certManager.privateKey(), certManager.certificate())
-                .clientAuth(ClientAuth.REQUIRE)
-                .trustManager(trustManager())
-                .build();
+        SslContextBuilder b =
+                SslContextBuilder.forServer(certManager.privateKey(), certManager.certificate())
+                        .clientAuth(ClientAuth.REQUIRE)
+                        .trustManager(trustManager());
+        return GrpcSslContexts.configure(b).build();
     }
 
-    /** Client-role {@link SslContext} (gRPC client). Presents the local cert to the server. */
+    /**
+     * Client-role {@link SslContext} (gRPC client). Presents the local cert to the server. Wrapped
+     * through {@link GrpcSslContexts#configure} for ALPN + HTTP/2.
+     */
     public SslContext clientContext() throws SSLException {
-        return SslContextBuilder.forClient()
-                .keyManager(certManager.privateKey(), certManager.certificate())
-                .trustManager(trustManager())
-                .build();
+        SslContextBuilder b =
+                SslContextBuilder.forClient()
+                        .keyManager(certManager.privateKey(), certManager.certificate())
+                        .trustManager(trustManager());
+        return GrpcSslContexts.configure(b).build();
     }
 
     /**

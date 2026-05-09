@@ -10,6 +10,7 @@
  */
 package io.onde.store;
 
+import io.onde.store.crypto.TlsConfig;
 import io.onde.store.producer.ProducerContext;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -46,11 +47,15 @@ public record OndeNodeServerConfig(
         KeyPair keyPair,
         boolean tlsEnabled,
         int segmentRotationUtcHour,
-        long segmentMaxBytes) {
+        long segmentMaxBytes,
+        TlsConfig tlsConfig) {
 
     public static final int DEFAULT_SEGMENT_ROTATION_UTC_HOUR = 0;
     public static final long DEFAULT_SEGMENT_MAX_BYTES = 134_217_728L; // 128 MiB
     public static final long MIN_SEGMENT_MAX_BYTES = 1_048_576L; // 1 MiB
+
+    /** Cluster id used when {@link #tlsEnabled} is true but {@link #tlsConfig} is left null. */
+    public static final String DEFAULT_CLUSTER_ID = "default-cluster";
 
     public OndeNodeServerConfig {
         Objects.requireNonNull(dataDir, "dataDir");
@@ -77,6 +82,17 @@ public record OndeNodeServerConfig(
                             + " (1 MiB) — values below this are almost certainly a typo; got "
                             + segmentMaxBytes);
         }
+        // tlsConfig nullable on purpose. When tlsEnabled=true and it's null, OndeNodeServer.start
+        // synthesises a default TlsConfig with DEFAULT_CLUSTER_ID for backward compatibility with
+        // callers that haven't yet wired explicit TlsConfig.
+    }
+
+    /** Resolved TlsConfig — the explicit one if provided, otherwise a sensible default. */
+    public TlsConfig effectiveTlsConfig() {
+        if (tlsConfig != null) {
+            return tlsConfig;
+        }
+        return TlsConfig.builder(DEFAULT_CLUSTER_ID).build();
     }
 
     public static Builder builder() {
@@ -95,6 +111,7 @@ public record OndeNodeServerConfig(
         private boolean tlsEnabled;
         private int segmentRotationUtcHour = DEFAULT_SEGMENT_ROTATION_UTC_HOUR;
         private long segmentMaxBytes = DEFAULT_SEGMENT_MAX_BYTES;
+        private TlsConfig tlsConfig;
 
         public Builder port(int port) {
             this.port = port;
@@ -146,6 +163,11 @@ public record OndeNodeServerConfig(
             return this;
         }
 
+        public Builder tlsConfig(TlsConfig tlsConfig) {
+            this.tlsConfig = tlsConfig;
+            return this;
+        }
+
         public OndeNodeServerConfig build() {
             return new OndeNodeServerConfig(
                     port,
@@ -157,7 +179,8 @@ public record OndeNodeServerConfig(
                     keyPair,
                     tlsEnabled,
                     segmentRotationUtcHour,
-                    segmentMaxBytes);
+                    segmentMaxBytes,
+                    tlsConfig);
         }
     }
 }
