@@ -10,9 +10,9 @@ are committed as a single PO.03 commit on each affected repo.
 
 | Bucket | Count |
 |--------|------:|
-| PUBLIC API top-level types | **38** |
-| INTERNAL top-level types | **47** |
-| **Total** | **85** |
+| PUBLIC API top-level types | **42** |
+| INTERNAL top-level types | **52** |
+| **Total** | **94** |
 
 Plus one `package-info.java` (`io.onde.store.content`) that is documentation-only (no top-level
 type).
@@ -29,7 +29,7 @@ The pre-existing flaky `phiDetectsBackupFailureWithinOneSecond` integration test
 `GracePeriodIntegrationTest` (timing-sensitive on a busy host) passed both before and after on
 this run.
 
-## PUBLIC API — `io.onde.store.*` (38 types)
+## PUBLIC API — `io.onde.store.*` (42 types)
 
 Customer-facing stable contract. Backward-compatible changes within a minor version per
 `onde/docs/VERSIONING.md`.
@@ -41,7 +41,7 @@ Customer-facing stable contract. Backward-compatible changes within a minor vers
 | `io.onde.store.codec` | **`OndeEventProtoCodec`** *(new — extracted from `OndeNodeServiceImpl` to avoid the public→internal leak via `ReplicationStreamClient`)* |
 | `io.onde.store.compromise` | `KeyCompromiseRegistry` |
 | `io.onde.store.coordination` | `ActiveSetMembershipCheck`, `CoordinationStore`, `PrimarySelfCheck` |
-| `io.onde.store.crypto` | `KeyManager`, `PassphraseProvider`, `WrongPassphraseException` |
+| `io.onde.store.crypto` | `KeyManager`, `PassphraseProvider`, `WrongPassphraseException`, **`TlsConfig`**, **`TrustEstablishmentPolicy`**, **`TrustDecision`**, **`ClusterContext`** *(new — D46.9 / 09.10; mTLS public API)* |
 | `io.onde.store.health` | `DiskFullException`, `DiskSpaceGuard`, `NodeHealthState`, `NodeNotWritableException` |
 | `io.onde.store.migration` | `MigrationFreeze`, `MigrationFreezeException`, `MigrationState` |
 | `io.onde.store.producer` | `ProducerContext` |
@@ -55,7 +55,7 @@ Customer-facing stable contract. Backward-compatible changes within a minor vers
 | `io.onde.store.witness` | `WitnessRunner` |
 | `io.onde.store.witness.analysis` | `AnalysisFlag` |
 
-## INTERNAL — `io.onde.store.internal.*` (47 types)
+## INTERNAL — `io.onde.store.internal.*` (52 types)
 
 Implementation details. May change in any release without notice. Customer code MUST NOT import
 from `io.onde.store.internal.*`.
@@ -66,7 +66,7 @@ from `io.onde.store.internal.*`.
 | `io.onde.store.internal.compromise` | `KeyCompromiseScanner` |
 | `io.onde.store.internal.content` | `EventContentFetcher` |
 | `io.onde.store.internal.coordination` | `ActiveSet`, `ActiveSetManager`, `BackupPromoter`, `EtcdCoordinator`, `EtcdUnavailableException`, `JsonStrings` |
-| `io.onde.store.internal.crypto` | `NodeIdentity` |
+| `io.onde.store.internal.crypto` | `NodeIdentity`, **`NodeCertManager`**, **`NodeTrustLog`**, **`NodeTrustStore`**, **`MtlsHandshake`**, **`TrustOnFirstConnectPolicy`** *(new — D46.9 / 09.10; mTLS implementation)* |
 | `io.onde.store.internal.detection` | `ClusterMetrics`, `HeartbeatService`, `PhiAccrualDetector`, `ReplicationMetrics` |
 | `io.onde.store.internal.index` | **`IndexManager`**, **`RocksDbIndex`**, **`RocksDbIndexException`** *(new — D45.7 / 09.09; embedded query index implementation)* |
 | `io.onde.store.internal.merkle` | `SegmentMerkleTree` |
