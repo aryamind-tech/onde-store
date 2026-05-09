@@ -89,6 +89,9 @@ public class CasStore implements AutoCloseable {
     /** D43 — immutable per-segment {root, leaf_count} written once at seal time. */
     private static final String CF_SEGMENT_META = "cf_segment_meta";
 
+    /** D47.3 — per-consumer checkpoint position (consumerId/producerId → ChainHead bytes). */
+    private static final String CF_CONSUMER_STATE = "cf_consumer_state";
+
     private final OptimisticTransactionDB db;
     private final ColumnFamilyHandle defaultCf;
     private final ColumnFamilyHandle headsCf;
@@ -99,6 +102,7 @@ public class CasStore implements AutoCloseable {
     private final ColumnFamilyHandle activeSetMetaCf;
     private final ColumnFamilyHandle schemasCf;
     private final ColumnFamilyHandle segmentMetaCf;
+    private final ColumnFamilyHandle consumerStateCf;
     private final DBOptions dbOptions;
     private final ColumnFamilyOptions cfOptions;
     private final WriteOptions writeOptions;
@@ -137,7 +141,9 @@ public class CasStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(
                                 CF_SCHEMAS.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
-                                CF_SEGMENT_META.getBytes(StandardCharsets.UTF_8), cfOptions));
+                                CF_SEGMENT_META.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_CONSUMER_STATE.getBytes(StandardCharsets.UTF_8), cfOptions));
         List<ColumnFamilyHandle> handles = new ArrayList<>(descriptors.size());
 
         OptimisticTransactionDB opened;
@@ -161,6 +167,7 @@ public class CasStore implements AutoCloseable {
         this.activeSetMetaCf = handles.get(6);
         this.schemasCf = handles.get(7);
         this.segmentMetaCf = handles.get(8);
+        this.consumerStateCf = handles.get(9);
         this.writeOptions = new WriteOptions();
         this.readOptions = new ReadOptions();
     }
@@ -667,6 +674,49 @@ public class CasStore implements AutoCloseable {
     }
 
     /**
+     * Format the {@code cf_consumer_state} key for a given consumer / producer pair. Exposed so
+     * callers produce identical keys to those read by {@link #getConsumerCheckpoint}.
+     */
+    public static String consumerStateKey(String consumerId, String producerId) {
+        Objects.requireNonNull(consumerId, "consumerId");
+        Objects.requireNonNull(producerId, "producerId");
+        return consumerId + "/" + producerId;
+    }
+
+    /**
+     * Persist a consumer's checkpoint position (D47.3). Idempotent — re-recording the same {@code
+     * (consumerId, producerId, value)} tuple is a no-op semantically; the bytes are overwritten
+     * verbatim.
+     */
+    public void putConsumerCheckpoint(String consumerId, String producerId, byte[] value) {
+        ensureOpen();
+        Objects.requireNonNull(value, "value");
+        try {
+            db.put(
+                    consumerStateCf,
+                    consumerStateKey(consumerId, producerId).getBytes(StandardCharsets.UTF_8),
+                    value);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("putConsumerCheckpoint failed", e);
+        }
+    }
+
+    /** Read a consumer's last-recorded checkpoint, or empty if none has been recorded. */
+    public Optional<byte[]> getConsumerCheckpoint(String consumerId, String producerId) {
+        ensureOpen();
+        try {
+            byte[] value =
+                    db.get(
+                            consumerStateCf,
+                            consumerStateKey(consumerId, producerId)
+                                    .getBytes(StandardCharsets.UTF_8));
+            return value == null ? Optional.empty() : Optional.of(value);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getConsumerCheckpoint failed", e);
+        }
+    }
+
+    /**
      * Force the WAL to disk. Establishes a durability barrier — every successful write that
      * completed before this call survives JVM crash (and OS crash, modulo the disk's own write
      * barrier).
@@ -692,6 +742,7 @@ public class CasStore implements AutoCloseable {
         }
         // Close in reverse construction order so handles are released
         // before the database backing them.
+        closeQuietly(consumerStateCf);
         closeQuietly(schemasCf);
         closeQuietly(activeSetMetaCf);
         closeQuietly(degradationCf);
