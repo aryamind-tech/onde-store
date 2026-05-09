@@ -77,7 +77,10 @@ public final class QueryBuilder {
 
     private String eventType;
     private byte[] schemaHash;
-    private long fromHlc = Long.MIN_VALUE;
+    // HLC defaults to non-negative range — HLC is conceptually a positive timestamp (physical
+    // time + logical counter, never below zero in practice). Defaulting to 0 / Long.MAX_VALUE
+    // keeps the unsigned-lex byte order aligned with numeric order when the caller omits bounds.
+    private long fromHlc = 0L;
     private long toHlc = Long.MAX_VALUE;
     private boolean hlcLowerSet;
     private boolean hlcUpperSet;
@@ -186,7 +189,7 @@ public final class QueryBuilder {
     }
 
     private QueryResult executeByEventType() {
-        long lo = hlcLowerSet ? fromHlc : Long.MIN_VALUE;
+        long lo = hlcLowerSet ? fromHlc : 0L;
         long hi = hlcUpperSet ? toHlc : Long.MAX_VALUE;
         if (lo > hi) {
             throw new IllegalArgumentException("fromHlc > toHlc: " + lo + " > " + hi);
@@ -196,7 +199,7 @@ public final class QueryBuilder {
     }
 
     private QueryResult executeBySchema() {
-        long lo = hlcLowerSet ? fromHlc : Long.MIN_VALUE;
+        long lo = hlcLowerSet ? fromHlc : 0L;
         long hi = hlcUpperSet ? toHlc : Long.MAX_VALUE;
         if (lo > hi) {
             throw new IllegalArgumentException("fromHlc > toHlc: " + lo + " > " + hi);
