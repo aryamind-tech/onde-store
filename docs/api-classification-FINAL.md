@@ -10,9 +10,9 @@ are committed as a single PO.03 commit on each affected repo.
 
 | Bucket | Count |
 |--------|------:|
-| PUBLIC API top-level types | **36** |
-| INTERNAL top-level types | **44** |
-| **Total** | **80** |
+| PUBLIC API top-level types | **38** |
+| INTERNAL top-level types | **47** |
+| **Total** | **85** |
 
 Plus one `package-info.java` (`io.onde.store.content`) that is documentation-only (no top-level
 type).
@@ -29,7 +29,7 @@ The pre-existing flaky `phiDetectsBackupFailureWithinOneSecond` integration test
 `GracePeriodIntegrationTest` (timing-sensitive on a busy host) passed both before and after on
 this run.
 
-## PUBLIC API — `io.onde.store.*` (36 types)
+## PUBLIC API — `io.onde.store.*` (38 types)
 
 Customer-facing stable contract. Backward-compatible changes within a minor version per
 `onde/docs/VERSIONING.md`.
@@ -45,6 +45,7 @@ Customer-facing stable contract. Backward-compatible changes within a minor vers
 | `io.onde.store.health` | `DiskFullException`, `DiskSpaceGuard`, `NodeHealthState`, `NodeNotWritableException` |
 | `io.onde.store.migration` | `MigrationFreeze`, `MigrationFreezeException`, `MigrationState` |
 | `io.onde.store.producer` | `ProducerContext` |
+| `io.onde.store.query` | **`QueryBuilder`**, **`QueryResult`** *(new — D45.7 / 09.09; embedded query index public API)* |
 | `io.onde.store.read` | `ReadCache` |
 | `io.onde.store.replication` | `GracePeriodManager`, **`MultiBackupStatus`** *(new — narrow read-only interface)*, `ReplicationStreamClient`, `WriteUnavailableException` |
 | `io.onde.store.schema` | `SchemaRegistry` |
@@ -54,7 +55,7 @@ Customer-facing stable contract. Backward-compatible changes within a minor vers
 | `io.onde.store.witness` | `WitnessRunner` |
 | `io.onde.store.witness.analysis` | `AnalysisFlag` |
 
-## INTERNAL — `io.onde.store.internal.*` (44 types)
+## INTERNAL — `io.onde.store.internal.*` (47 types)
 
 Implementation details. May change in any release without notice. Customer code MUST NOT import
 from `io.onde.store.internal.*`.
@@ -67,6 +68,7 @@ from `io.onde.store.internal.*`.
 | `io.onde.store.internal.coordination` | `ActiveSet`, `ActiveSetManager`, `BackupPromoter`, `EtcdCoordinator`, `EtcdUnavailableException`, `JsonStrings` |
 | `io.onde.store.internal.crypto` | `NodeIdentity` |
 | `io.onde.store.internal.detection` | `ClusterMetrics`, `HeartbeatService`, `PhiAccrualDetector`, `ReplicationMetrics` |
+| `io.onde.store.internal.index` | **`IndexManager`**, **`RocksDbIndex`**, **`RocksDbIndexException`** *(new — D45.7 / 09.09; embedded query index implementation)* |
 | `io.onde.store.internal.merkle` | `SegmentMerkleTree` |
 | `io.onde.store.internal.migration` | `MigrationLockException`, `MigrationOrchestrator`, `MigrationRegistry`, `MigrationStateMachine`, `OndeMigrationServiceImpl`, `TargetSession` |
 | `io.onde.store.internal.read` | `CorruptSegmentException`, `PullHandler`, `SegmentReader` |
