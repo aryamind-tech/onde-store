@@ -12,10 +12,12 @@ package io.onde.store.producer;
 
 import com.google.protobuf.ByteString;
 import io.onde.protocol.chain.HashComputer;
+import io.onde.protocol.codec.MultiPartyEventCodec;
 import io.onde.protocol.codec.OndeEventCodec;
 import io.onde.protocol.compromise.KeyCompromiseProducerId;
 import io.onde.protocol.crypto.KeyFingerprint;
 import io.onde.protocol.event.EventHash;
+import io.onde.protocol.event.MultiPartyMode;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.protocol.lifecycle.LifecycleSchemaHashes;
 import io.onde.protocol.lifecycle.proto.RotationTrigger;
@@ -488,14 +490,29 @@ public final class ProducerContext implements AutoCloseable {
             // microseconds — negligible vs the ECDSA path the producer ran. A mismatch here
             // indicates either in-flight corruption (rare under gRPC framing + TLS) or a
             // malicious upstream forging events with a valid parent.
+            //
+            // D49 / 09.13: dispatch on multi-party mode. Single-party events use the v3.0.7
+            // preimage (D43.5 byte-identity preserved); multi-party events use the extended
+            // preimage from HashComputer.preimageMultiParty.
             byte[] preimage =
-                    HashComputer.preimage(
-                            event.parentHash(),
-                            event.hlc(),
-                            event.schemaHash(),
-                            event.producerKeyFingerprint(),
-                            event.payload(),
-                            event.intendedAfter());
+                    event.multiPartyMode() == MultiPartyMode.NONE
+                            ? HashComputer.preimage(
+                                    event.parentHash(),
+                                    event.hlc(),
+                                    event.schemaHash(),
+                                    event.producerKeyFingerprint(),
+                                    event.payload(),
+                                    event.intendedAfter())
+                            : HashComputer.preimageMultiParty(
+                                    event.parentHash(),
+                                    event.hlc(),
+                                    event.schemaHash(),
+                                    event.producerKeyFingerprint(),
+                                    event.multiPartyMode(),
+                                    event.additionalSigners(),
+                                    event.thresholdRequired(),
+                                    event.payload(),
+                                    event.intendedAfter());
             EventHash recomputed = new EventHash(sha256(preimage));
             if (!recomputed.equals(event.hash())) {
                 throw new ReplicationException.HashMismatch(
@@ -505,7 +522,10 @@ public final class ProducerContext implements AutoCloseable {
                                 + recomputed
                                 + ". Network corruption or malicious producer suspected.");
             }
-            byte[] encoded = OndeEventCodec.encode(event);
+            byte[] encoded =
+                    event.multiPartyMode() == MultiPartyMode.NONE
+                            ? OndeEventCodec.encode(event)
+                            : MultiPartyEventCodec.encode(event);
             // D43 / F-8: feed the leaf so the follower's per-segment Merkle tree mirrors the
             // primary's. On a follower the SegmentManager's emitter is NO_OP (lifecycle events
             // arrive via replication, not local emission), so SegmentRotationOccurredException
