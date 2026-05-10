@@ -150,6 +150,24 @@ identity:
   signing_key_path: "/etc/onde-store/keys/signing.pem"
   signing_key_passphrase_env: STORE_SIGNING_PASSPHRASE
 
+  # D52 / 09.16 — alternative: opt into PKCS#11 hardware-backed signing.
+  # The signing key never leaves the HSM; signature bytes are byte-identical
+  # to the software path so verifiers see no difference. At v0.1.0 the Store
+  # accepts the four PKCS#11 flags directly on the OndeNodeMain command line
+  # (--pkcs11-library / --pkcs11-slot / --pkcs11-alias / --pkcs11-pin-env);
+  # the YAML stanza below documents the intended v0.1.1 form for symmetry
+  # with the Witness server (which already accepts the YAML form). For
+  # v0.1.0 deployments, prefer the CLI flags — see docs/pkcs11-setup.md for
+  # the SoftHSM2 (dev) and AWS CloudHSM (prod) walkthroughs.
+  #
+  # signing:
+  #   type: pkcs11
+  #   pkcs11:
+  #     library: /opt/cloudhsm/lib/libcloudhsm_pkcs11.so
+  #     slot: 0
+  #     pin_env: HSM_PIN              # never inline in YAML
+  #     key_alias: onde-store-key
+
 storage:
   data_dir: "/var/lib/onde-store/data"
   wal_dir: "/var/lib/onde-store/wal"
