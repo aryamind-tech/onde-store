@@ -31,6 +31,14 @@ import java.util.Objects;
  *   <li>{@code --shard-id=0}
  *   <li>{@code --key-file=$HOME/.onde/node.key} — encrypted PKCS#8 PEM, generated if missing
  *   <li>{@code --tls=false} — accept plaintext (dev only); production should pass {@code true}
+ *   <li>{@code --pkcs11-library=/usr/lib/libCryptoki2_64.so} — opt into PKCS#11 hardware-backed
+ *       signing (D52, prompt 09.16). Mutually exclusive with on-disk PEM; when set, the node loads
+ *       its identity from the HSM and the {@code --key-file} flag is ignored.
+ *   <li>{@code --pkcs11-slot=0} — slot id within the PKCS#11 library (default 0)
+ *   <li>{@code --pkcs11-alias=onde-node-key} — required when {@code --pkcs11-library} is set; names
+ *       the {@code CKA_LABEL} of the private key on the token
+ *   <li>{@code --pkcs11-pin-env=ONDE_PKCS11_PIN} — env var holding the user PIN; the PIN is NEVER
+ *       accepted on the command line
  * </ul>
  *
  * <p>Registers a JVM shutdown hook so SIGTERM (or Ctrl-C) drains the server within {@link
@@ -43,8 +51,17 @@ public final class OndeNodeMain {
     public static void main(String[] args) throws Exception {
         Args parsed = Args.parse(args);
 
-        NodeIdentity identity =
-                NodeIdentity.loadOrCreate(parsed.keyFile, PassphraseProvider::resolve);
+        NodeIdentity identity;
+        if (parsed.pkcs11Library != null) {
+            identity =
+                    NodeIdentity.loadFromPkcs11(
+                            parsed.pkcs11Library,
+                            parsed.pkcs11Slot,
+                            () -> resolvePkcs11Pin(parsed.pkcs11PinEnv),
+                            parsed.pkcs11Alias);
+        } else {
+            identity = NodeIdentity.loadOrCreate(parsed.keyFile, PassphraseProvider::resolve);
+        }
         KeyPair keyPair = new KeyPair(identity.publicKey(), identity.privateKey());
 
         OndeNodeServerConfig config =
@@ -79,7 +96,34 @@ public final class OndeNodeMain {
         server.awaitTermination();
     }
 
-    /** Tiny CLI parser — supports {@code --key=value} and {@code --key value}. */
+    /**
+     * Resolve the PKCS#11 user PIN from the env var named on the command line. We deliberately
+     * never accept the PIN inline (no {@code --pkcs11-pin=}) so it cannot end up in shell history
+     * or process-listing tools.
+     */
+    private static char[] resolvePkcs11Pin(String envVarName) {
+        String pin = System.getenv(envVarName);
+        if (pin == null || pin.isEmpty()) {
+            throw new IllegalStateException(
+                    "--pkcs11-pin-env="
+                            + envVarName
+                            + " is unset or empty — populate the env var before launching"
+                            + " (e.g. `export "
+                            + envVarName
+                            + "=...`)");
+        }
+        return pin.toCharArray();
+    }
+
+    /**
+     * Tiny CLI parser — supports {@code --key=value} and {@code --key value}.
+     *
+     * <p>D52 / 09.16: when {@code --pkcs11-library} is supplied, the node loads its identity from a
+     * PKCS#11 token instead of the on-disk PEM. The PKCS#11 flags are mutually exclusive with
+     * {@code --key-file}: if both appear, the PKCS#11 path wins (it is the more secure default for
+     * production). The user PIN is sourced from {@code --pkcs11-pin-env} (env var name) so secrets
+     * never appear in the command line.
+     */
     record Args(
             int port,
             Path dataDir,
@@ -87,7 +131,11 @@ public final class OndeNodeMain {
             String producerId,
             int shardId,
             Path keyFile,
-            boolean tls) {
+            boolean tls,
+            Path pkcs11Library,
+            int pkcs11Slot,
+            String pkcs11Alias,
+            String pkcs11PinEnv) {
 
         static Args parse(String[] argv) {
             int port = 7000;
@@ -97,6 +145,10 @@ public final class OndeNodeMain {
             int shardId = 0;
             Path keyFile = NodeIdentity.DEFAULT_KEY_PATH;
             boolean tls = false;
+            Path pkcs11Library = null;
+            int pkcs11Slot = 0;
+            String pkcs11Alias = null;
+            String pkcs11PinEnv = "ONDE_PKCS11_PIN";
 
             for (int i = 0; i < argv.length; i++) {
                 String arg = argv[i];
@@ -112,11 +164,30 @@ public final class OndeNodeMain {
                     case "--shard-id" -> shardId = Integer.parseInt(value);
                     case "--key-file" -> keyFile = Path.of(value);
                     case "--tls" -> tls = Boolean.parseBoolean(value);
+                    case "--pkcs11-library" -> pkcs11Library = Path.of(value);
+                    case "--pkcs11-slot" -> pkcs11Slot = Integer.parseInt(value);
+                    case "--pkcs11-alias" -> pkcs11Alias = value;
+                    case "--pkcs11-pin-env" -> pkcs11PinEnv = value;
                     default -> throw new IllegalArgumentException("unknown flag: " + arg);
                 }
             }
             Objects.requireNonNull(dataDir, "--data-dir is required");
-            return new Args(port, dataDir, nodeId, producerId, shardId, keyFile, tls);
+            if (pkcs11Library != null && pkcs11Alias == null) {
+                throw new IllegalArgumentException(
+                        "--pkcs11-library requires --pkcs11-alias to identify the key");
+            }
+            return new Args(
+                    port,
+                    dataDir,
+                    nodeId,
+                    producerId,
+                    shardId,
+                    keyFile,
+                    tls,
+                    pkcs11Library,
+                    pkcs11Slot,
+                    pkcs11Alias,
+                    pkcs11PinEnv);
         }
     }
 }

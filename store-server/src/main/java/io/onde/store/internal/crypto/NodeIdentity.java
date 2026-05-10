@@ -12,6 +12,8 @@ package io.onde.store.internal.crypto;
 
 import io.onde.protocol.crypto.KeyFingerprint;
 import io.onde.sdk.EventSigner;
+import io.onde.sdk.pkcs11.Pkcs11EventSigner;
+import io.onde.sdk.pkcs11.Pkcs11Exception;
 import io.onde.store.crypto.KeyManager;
 import io.onde.verify.crypto.SignatureVerifier;
 import java.io.IOException;
@@ -96,6 +98,55 @@ public final class NodeIdentity {
     public static NodeIdentity fromKeyPair(KeyPair keyPair) {
         Objects.requireNonNull(keyPair, "keyPair");
         return new NodeIdentity(keyPair);
+    }
+
+    /**
+     * Load the node's identity from a PKCS#11 hardware token (D52, prompt 09.16). The private
+     * scalar never leaves the HSM; this method returns a {@link NodeIdentity} whose {@link
+     * #privateKey()} is a SunPKCS11 handle and whose {@link #publicKey()} is the corresponding JCA
+     * {@link PublicKey} extracted from the token's certificate.
+     *
+     * @param libraryPath absolute path to the vendor PKCS#11 library
+     * @param slotId numeric slot id within the library
+     * @param pinSupplier called once to obtain the user PIN; the returned char[] is consumed and
+     *     zeroised by this method (and again by the SDK layer)
+     * @param keyAlias {@code CKA_LABEL} of the private-key object on the token
+     * @return identity bound to the HSM-backed key
+     * @throws ConfigException if the library is missing, the alias does not resolve, or the token
+     *     does not store a public key alongside the private key
+     */
+    public static NodeIdentity loadFromPkcs11(
+            Path libraryPath, int slotId, Supplier<char[]> pinSupplier, String keyAlias) {
+        Objects.requireNonNull(libraryPath, "libraryPath");
+        Objects.requireNonNull(pinSupplier, "pinSupplier");
+        Objects.requireNonNull(keyAlias, "keyAlias");
+        char[] pin = pinSupplier.get();
+        try {
+            Pkcs11EventSigner signer =
+                    Pkcs11EventSigner.forSlot(libraryPath, slotId, pin, keyAlias);
+            PrivateKey priv = signer.privateKey();
+            PublicKey pub = signer.publicKey();
+            if (pub == null) {
+                throw new IllegalStateException(
+                        "PKCS#11 alias '"
+                                + keyAlias
+                                + "' on slot "
+                                + slotId
+                                + " has no associated public key — the token must store a"
+                                + " certificate (created automatically by `onde key gen --pkcs11`)"
+                                + " so the node can publish its verifying key");
+            }
+            return new NodeIdentity(new KeyPair(pub, priv));
+        } catch (Pkcs11Exception e) {
+            throw new IllegalStateException(
+                    "Failed to load PKCS#11 node identity for alias '"
+                            + keyAlias
+                            + "' on slot "
+                            + slotId,
+                    e);
+        } finally {
+            Arrays.fill(pin, '\0');
+        }
     }
 
     public PublicKey publicKey() {
