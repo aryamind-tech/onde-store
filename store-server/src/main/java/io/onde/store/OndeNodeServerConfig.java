@@ -10,10 +10,13 @@
  */
 package io.onde.store;
 
+import io.onde.store.anchor.StoreTimeAnchoringConfig;
 import io.onde.store.crypto.TlsConfig;
 import io.onde.store.producer.ProducerContext;
 import java.nio.file.Path;
 import java.security.KeyPair;
+import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -48,7 +51,8 @@ public record OndeNodeServerConfig(
         boolean tlsEnabled,
         int segmentRotationUtcHour,
         long segmentMaxBytes,
-        TlsConfig tlsConfig) {
+        TlsConfig tlsConfig,
+        StoreTimeAnchoringConfig timeAnchoring) {
 
     public static final int DEFAULT_SEGMENT_ROTATION_UTC_HOUR = 0;
     public static final long DEFAULT_SEGMENT_MAX_BYTES = 134_217_728L; // 128 MiB
@@ -56,6 +60,35 @@ public record OndeNodeServerConfig(
 
     /** Cluster id used when {@link #tlsEnabled} is true but {@link #tlsConfig} is left null. */
     public static final String DEFAULT_CLUSTER_ID = "default-cluster";
+
+    /**
+     * Default cadence for the bundled-defaults time-anchor scheduler — D50.7 / 09.07.1.2 ships 24
+     * hours. Operators dial down to {@link StoreTimeAnchoringConfig#DEFAULT_CADENCE} (1 hour) or up
+     * via the {@code time_anchoring.cadence} YAML key.
+     */
+    public static final Duration DEFAULT_BUNDLED_ANCHOR_CADENCE = Duration.ofHours(24);
+
+    /** FreeTSA primary endpoint shipped in the bundled defaults (D50.2 / D50.7). */
+    public static final StoreTimeAnchoringConfig.TsaEndpoint BUNDLED_FREETSA =
+            new StoreTimeAnchoringConfig.TsaEndpoint("https://freetsa.org/tsr", "FreeTSA");
+
+    /** DigiCert fallback endpoint shipped in the bundled defaults (D50.2 / D50.7). */
+    public static final StoreTimeAnchoringConfig.TsaEndpoint BUNDLED_DIGICERT =
+            new StoreTimeAnchoringConfig.TsaEndpoint(
+                    "http://timestamp.digicert.com", "DigiCert SHA-256 RSA4096 TSA");
+
+    /**
+     * Bundled-defaults time-anchoring config. v0.1.0 ships time anchoring enabled by default with
+     * FreeTSA primary + DigiCert fallback at 24h cadence (D50.7). Operators who want a different
+     * TSA list, faster cadence, or anchoring fully off override this in {@link Builder}.
+     */
+    public static StoreTimeAnchoringConfig defaultBundledTimeAnchoring() {
+        return new StoreTimeAnchoringConfig(
+                /* enabled= */ true,
+                List.of(BUNDLED_FREETSA, BUNDLED_DIGICERT),
+                DEFAULT_BUNDLED_ANCHOR_CADENCE,
+                /* redundancy= */ 1);
+    }
 
     public OndeNodeServerConfig {
         Objects.requireNonNull(dataDir, "dataDir");
@@ -81,6 +114,12 @@ public record OndeNodeServerConfig(
                             + MIN_SEGMENT_MAX_BYTES
                             + " (1 MiB) — values below this are almost certainly a typo; got "
                             + segmentMaxBytes);
+        }
+        if (timeAnchoring == null) {
+            // Backward compat: callers that haven't been updated to wire timeAnchoring see the
+            // disabled-default behaviour, NOT the bundled defaults. Bundled defaults are an opt-in
+            // for callers using the Builder, which fills the field on their behalf.
+            timeAnchoring = StoreTimeAnchoringConfig.disabled();
         }
         // tlsConfig nullable on purpose. When tlsEnabled=true and it's null, OndeNodeServer.start
         // synthesises a default TlsConfig with DEFAULT_CLUSTER_ID for backward compatibility with
@@ -112,6 +151,11 @@ public record OndeNodeServerConfig(
         private int segmentRotationUtcHour = DEFAULT_SEGMENT_ROTATION_UTC_HOUR;
         private long segmentMaxBytes = DEFAULT_SEGMENT_MAX_BYTES;
         private TlsConfig tlsConfig;
+        // D50.7 / 09.07.1.2: bundled defaults — enabled by default, FreeTSA primary + DigiCert
+        // fallback, 24h cadence. Operators who want anchoring off call .timeAnchoring(disabled())
+        // explicitly; operators with their own TSA call .timeAnchoring(custom). The opinionated
+        // default closes F-17.
+        private StoreTimeAnchoringConfig timeAnchoring = defaultBundledTimeAnchoring();
 
         public Builder port(int port) {
             this.port = port;
@@ -168,6 +212,18 @@ public record OndeNodeServerConfig(
             return this;
         }
 
+        /**
+         * Override the default time-anchoring config. Pass {@link
+         * StoreTimeAnchoringConfig#disabled()} to disable anchoring (chains revert to pre-D50
+         * behaviour); pass a custom config to use customer-specified TSAs / cadence / redundancy.
+         * If never called, the bundled defaults from {@link #defaultBundledTimeAnchoring()} ship
+         * (FreeTSA + DigiCert at 24h cadence — D50.7 / 09.07.1.2).
+         */
+        public Builder timeAnchoring(StoreTimeAnchoringConfig timeAnchoring) {
+            this.timeAnchoring = Objects.requireNonNull(timeAnchoring, "timeAnchoring");
+            return this;
+        }
+
         public OndeNodeServerConfig build() {
             return new OndeNodeServerConfig(
                     port,
@@ -180,7 +236,8 @@ public record OndeNodeServerConfig(
                     tlsEnabled,
                     segmentRotationUtcHour,
                     segmentMaxBytes,
-                    tlsConfig);
+                    tlsConfig,
+                    timeAnchoring);
         }
     }
 }

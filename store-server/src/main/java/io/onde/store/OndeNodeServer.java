@@ -17,6 +17,14 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.protocol.event.EventHash;
 import io.onde.protocol.time.HybridLogicalClock;
+import io.onde.store.anchor.DefaultStoreAnchorEmitter;
+import io.onde.store.anchor.DefaultStoreChainHeadProvider;
+import io.onde.store.anchor.HttpStoreTsaClient;
+import io.onde.store.anchor.StoreAnchorEmitter;
+import io.onde.store.anchor.StoreChainHeadProvider;
+import io.onde.store.anchor.StoreTimeAnchorScheduler;
+import io.onde.store.anchor.StoreTimeAnchoringConfig;
+import io.onde.store.anchor.StoreTsaClient;
 import io.onde.store.coordination.ActiveSetMembershipCheck;
 import io.onde.store.coordination.CoordinationStore;
 import io.onde.store.coordination.PrimarySelfCheck;
@@ -92,6 +100,7 @@ public final class OndeNodeServer implements AutoCloseable {
 
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
+    private final StoreTimeAnchorScheduler timeAnchorScheduler;
     private volatile boolean closed;
 
     private OndeNodeServer(
@@ -107,7 +116,8 @@ public final class OndeNodeServer implements AutoCloseable {
             MeterRegistry meterRegistry,
             int activeSetMetadataGapCount,
             ExecutorService handlerExecutor,
-            Server grpcServer) {
+            Server grpcServer,
+            StoreTimeAnchorScheduler timeAnchorScheduler) {
         this.config = config;
         this.producer = producer;
         this.clock = clock;
@@ -121,6 +131,7 @@ public final class OndeNodeServer implements AutoCloseable {
         this.activeSetMetadataGapCount = activeSetMetadataGapCount;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
+        this.timeAnchorScheduler = timeAnchorScheduler;
     }
 
     /**
@@ -129,6 +140,16 @@ public final class OndeNodeServer implements AutoCloseable {
      */
     public static OndeNodeServer start(OndeNodeServerConfig config) throws IOException {
         return start(config, null, null, null, null);
+    }
+
+    /**
+     * Variant accepting a custom {@link StoreTsaClient} for the bundled time-anchor scheduler. The
+     * primary use is integration tests that wire a mock TSA (no real network) — production
+     * deployments use the JDK-HTTP {@link HttpStoreTsaClient} via {@link #start(OndeNodeServerConfig)}.
+     */
+    public static OndeNodeServer startWithTsaClient(
+            OndeNodeServerConfig config, StoreTsaClient tsaClient) throws IOException {
+        return start(config, null, null, null, null, null, null, tsaClient);
     }
 
     /**
@@ -205,7 +226,7 @@ public final class OndeNodeServer implements AutoCloseable {
             Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
             PrimarySelfCheck selfCheck)
             throws IOException {
-        return start(config, replication, gpmFactory, mbrmFactory, selfCheck, null, null);
+        return start(config, replication, gpmFactory, mbrmFactory, selfCheck, null, null, null);
     }
 
     /**
@@ -225,6 +246,7 @@ public final class OndeNodeServer implements AutoCloseable {
                 Objects.requireNonNull(managerFactory, "managerFactory"),
                 null,
                 Objects.requireNonNull(activeSetManager, "activeSetManager"),
+                null,
                 null);
     }
 
@@ -244,7 +266,8 @@ public final class OndeNodeServer implements AutoCloseable {
                 /* mbrmFactory */ null,
                 /* selfCheck */ null,
                 /* activeSetManager */ null,
-                Objects.requireNonNull(coord, "coord"));
+                Objects.requireNonNull(coord, "coord"),
+                /* tsaClientOverride */ null);
     }
 
     private static OndeNodeServer start(
@@ -254,7 +277,8 @@ public final class OndeNodeServer implements AutoCloseable {
             Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
             PrimarySelfCheck selfCheck,
             ActiveSetManager activeSetManager,
-            CoordinationStore migrationCoord)
+            CoordinationStore migrationCoord,
+            StoreTsaClient tsaClientOverride)
             throws IOException {
         Objects.requireNonNull(config, "config");
 
@@ -478,6 +502,48 @@ public final class OndeNodeServer implements AutoCloseable {
             }
             throw e;
         }
+        // D50.7 / 09.07.1.2 — external time anchoring scheduler. Wired only when timeAnchoring is
+        // enabled (which it is by default per OndeNodeServerConfig.defaultBundledTimeAnchoring()).
+        // Tests inject a custom StoreTsaClient via startWithTsaClient(...) so the integration
+        // surface can be exercised without real TSA HTTP calls; production deployments use the
+        // bundled HttpStoreTsaClient.
+        StoreTimeAnchoringConfig anchoringConfig = config.timeAnchoring();
+        StoreTimeAnchorScheduler anchorScheduler = null;
+        if (anchoringConfig.enabled()) {
+            try {
+                StoreChainHeadProvider headProvider =
+                        new DefaultStoreChainHeadProvider(producer, clock);
+                StoreAnchorEmitter anchorEmitter = new DefaultStoreAnchorEmitter(producer);
+                StoreTsaClient tsa =
+                        tsaClientOverride != null ? tsaClientOverride : new HttpStoreTsaClient();
+                anchorScheduler =
+                        new StoreTimeAnchorScheduler(
+                                anchoringConfig, headProvider, tsa, anchorEmitter);
+                anchorScheduler.start();
+                // Operator-facing startup notice (D50.10) — surfaces the bundled-defaults case so
+                // operators understand why outbound TSA traffic appears. Suppressed when the
+                // operator wired a custom TSA list (treated as customer-configured).
+                if (isBundledDefaults(anchoringConfig)) {
+                    System.err.printf(
+                            "[time-anchoring] Store node %s is anchoring producer chain '%s'"
+                                + " against the bundled FreeTSA + DigiCert TSA list every %s."
+                                + " Disable with .timeAnchoring(StoreTimeAnchoringConfig.disabled())"
+                                + " or configure a custom TSA list to suppress this notice.%n",
+                            config.nodeId(),
+                            config.producerId(),
+                            anchoringConfig.cadence());
+                }
+            } catch (RuntimeException e) {
+                // Anchor wiring must never block server startup — D50.3. If construction fails for
+                // any reason (e.g. an internal validation surfacing), log loudly and proceed
+                // without the scheduler so the data plane still comes up.
+                System.err.printf(
+                        "[time-anchoring] failed to start anchor scheduler on node %s: %s — node"
+                                + " will start without external time anchoring.%n",
+                        config.nodeId(), e.getMessage());
+                anchorScheduler = null;
+            }
+        }
         OndeNodeServer server =
                 new OndeNodeServer(
                         config,
@@ -492,7 +558,8 @@ public final class OndeNodeServer implements AutoCloseable {
                         meterRegistry,
                         initialGapCount,
                         handlerExecutor,
-                        grpcServer);
+                        grpcServer,
+                        anchorScheduler);
         // Register the startup-audit gauge AFTER server construction so the gauge reads the
         // server's volatile field (rather than capturing a constant). If the audit later
         // becomes periodic this same field can be refreshed.
@@ -513,6 +580,29 @@ public final class OndeNodeServer implements AutoCloseable {
                     initialGapCount, STARTUP_AUDIT_MAX_EVENTS);
         }
         return server;
+    }
+
+    /**
+     * True when the configured anchoring matches the bundled-defaults shape: enabled, exactly the
+     * two bundled endpoints in the canonical order, with the bundled-default cadence + redundancy.
+     * Used to gate the operator-facing startup notice — customer-configured TSAs suppress it
+     * because the operator already knows what they wired.
+     */
+    private static boolean isBundledDefaults(StoreTimeAnchoringConfig cfg) {
+        if (!cfg.enabled()) {
+            return false;
+        }
+        if (!cfg.cadence().equals(OndeNodeServerConfig.DEFAULT_BUNDLED_ANCHOR_CADENCE)) {
+            return false;
+        }
+        if (cfg.redundancy() != 1) {
+            return false;
+        }
+        if (cfg.tsaEndpoints().size() != 2) {
+            return false;
+        }
+        return cfg.tsaEndpoints().get(0).equals(OndeNodeServerConfig.BUNDLED_FREETSA)
+                && cfg.tsaEndpoints().get(1).equals(OndeNodeServerConfig.BUNDLED_DIGICERT);
     }
 
     /**
@@ -544,6 +634,15 @@ public final class OndeNodeServer implements AutoCloseable {
     /** Disk-space guard polling the data directory. */
     public DiskSpaceGuard diskSpaceGuard() {
         return diskSpaceGuard;
+    }
+
+    /**
+     * The external time-anchor scheduler wired into this server, or {@code null} if anchoring is
+     * disabled in {@link OndeNodeServerConfig#timeAnchoring()}. Tests use this to drive a
+     * synchronous {@code tick()} against a mock TSA without waiting for the real cadence.
+     */
+    public StoreTimeAnchorScheduler timeAnchorScheduler() {
+        return timeAnchorScheduler;
     }
 
     /**
@@ -609,6 +708,20 @@ public final class OndeNodeServer implements AutoCloseable {
         handlerExecutor.shutdown();
         if (!handlerExecutor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             handlerExecutor.shutdownNow();
+        }
+
+        // Stop the time-anchor scheduler — its single daemon thread is owned by us. Stopped
+        // BEFORE the producer so any in-flight tick that has already requested a TSA token
+        // completes its writeLifecycleEvent (or fails into the swallow-and-log path) against a
+        // live producer.
+        if (timeAnchorScheduler != null) {
+            try {
+                timeAnchorScheduler.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("StoreTimeAnchorScheduler close failed", e);
+                }
+            }
         }
 
         // Stop the disk-space guard's polling — its scheduler is owned by us.
