@@ -455,6 +455,37 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     /**
+     * Append a lifecycle event with a caller-supplied schema hash (D50.1 — used by the external
+     * time-anchor scheduler to write {@code ExternalTimeAnchor} events with {@link
+     * LifecycleSchemaHashes#EXTERNAL_TIME_ANCHOR}). The {@code payload} is the serialized lifecycle
+     * proto bytes (e.g. {@code ExternalTimeAnchorCodec.encode(...)}); the per-event {@code
+     * schemaHash} replaces this producer's active application schema for this single write so the
+     * lifecycle event lands as a chain leaf with the well-known lifecycle schema-hash discriminator
+     * verifiers use to recognise it.
+     *
+     * <p>Same single-writer contract as {@link #writeEvent(byte[])}. Intended for in-process
+     * lifecycle emitters (segment rotation, external time anchor); customer code should use {@link
+     * #writeEvent(byte[])}.
+     *
+     * @param payload serialized lifecycle proto bytes; must be non-null and non-empty
+     * @param schemaHash 32-byte SHA-256 lifecycle schema hash; must equal one of the {@link
+     *     LifecycleSchemaHashes} constants
+     * @return the just-written event (already CAS-committed and on-chain)
+     */
+    public OndeEvent writeLifecycleEvent(byte[] payload, byte[] schemaHash) throws IOException {
+        Objects.requireNonNull(payload, "payload");
+        Objects.requireNonNull(schemaHash, "schemaHash");
+        if (payload.length == 0) {
+            throw new IllegalArgumentException("lifecycle payload must not be empty");
+        }
+        if (schemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
+        }
+        return doWrite(payload, List.of(), schemaHash);
+    }
+
+    /**
      * Append an event received via SYNC replication from the primary (T6 §11.1). The event is
      * written as-is — its hash, signature, HLC, and producer-key fingerprint are not recomputed;
      * the primary already produced and signed it. This call validates only chain continuity: the
