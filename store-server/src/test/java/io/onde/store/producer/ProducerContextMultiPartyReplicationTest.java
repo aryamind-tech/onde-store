@@ -30,11 +30,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Replication round-trip for multi-party events at the {@link ProducerContext} layer (D49 /
- * 09.13). Asserts that {@link ProducerContext#appendReplicatedEvent} dispatches on
- * {@link MultiPartyMode}, recomputes the multi-party preimage, and persists the event via
- * {@code MultiPartyEventCodec} so chain head correctly tracks across single- and multi-party
- * events.
+ * Replication round-trip for multi-party events at the {@link ProducerContext} layer (D49 / 09.13).
+ * Asserts that {@link ProducerContext#appendReplicatedEvent} dispatches on {@link MultiPartyMode},
+ * recomputes the multi-party preimage, and persists the event via {@code MultiPartyEventCodec} so
+ * chain head correctly tracks across single- and multi-party events.
  */
 class ProducerContextMultiPartyReplicationTest {
 
@@ -63,8 +62,7 @@ class ProducerContextMultiPartyReplicationTest {
 
         Path followerDir = tmp.resolve("follower");
         try (ProducerContext follower =
-                ProducerContext.open(
-                        followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
+                ProducerContext.open(followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
 
             byte[] schema = new byte[EventHash.LENGTH];
             byte[] payload = "approve-payment-42".getBytes();
@@ -127,8 +125,7 @@ class ProducerContextMultiPartyReplicationTest {
 
         Path followerDir = tmp.resolve("follower-forged");
         try (ProducerContext follower =
-                ProducerContext.open(
-                        followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
+                ProducerContext.open(followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
 
             byte[] schema = new byte[EventHash.LENGTH];
             byte[] payload = "x".getBytes();
@@ -195,8 +192,7 @@ class ProducerContextMultiPartyReplicationTest {
         EventHash committed;
 
         try (ProducerContext follower =
-                ProducerContext.open(
-                        followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
+                ProducerContext.open(followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
             byte[] schema = new byte[EventHash.LENGTH];
             byte[] payload = "y".getBytes();
             long hlc = 99L;
@@ -245,8 +241,7 @@ class ProducerContextMultiPartyReplicationTest {
 
         // Reopen — head must reload to the multi-party event's hash.
         try (ProducerContext reopened =
-                ProducerContext.open(
-                        followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
+                ProducerContext.open(followerDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, primaryKp)) {
             assertThat(reopened.currentHead())
                     .as("chain head must persist across restart for multi-party events")
                     .isEqualTo(committed);

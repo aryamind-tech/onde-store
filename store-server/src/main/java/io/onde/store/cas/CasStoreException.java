@@ -25,8 +25,8 @@ public final class CasStoreException extends RuntimeException {
     }
 
     /**
-     * Convenience constructor for storage corruption that surfaces without an underlying
-     * {@code RocksDBException} — e.g. an unexpected on-disk value layout discovered during read.
+     * Convenience constructor for storage corruption that surfaces without an underlying {@code
+     * RocksDBException} — e.g. an unexpected on-disk value layout discovered during read.
      */
     public CasStoreException(String message) {
         super(message);

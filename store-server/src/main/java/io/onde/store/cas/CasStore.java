@@ -44,11 +44,11 @@ import org.rocksdb.WriteOptions;
  *   <li>{@code cf_heads} — current head per {@code "producerId/shardId"} key. Variable-length
  *       value: 32 bytes (legacy hash-only, written by {@link #compareAndSwap(String, EventHash,
  *       EventHash)}) OR 48 bytes (full {@link io.onde.sdk.persistence.ChainHead} triple — hash +
- *       producerSeq + hlc — written by {@link #compareAndSwapTriple} per D47.3 / 09.11.1). Read
- *       via {@link #getHead(String, int)} (hash only, both layouts) or {@link #getHeadTriple}
- *       (full triple, legacy entries surface seq=0/hlc=0). Updated only via the two CAS methods,
- *       the mechanism behind invariant I2 (no chain break after ack) and I4 (no double primary
- *       per shard).
+ *       producerSeq + hlc — written by {@link #compareAndSwapTriple} per D47.3 / 09.11.1). Read via
+ *       {@link #getHead(String, int)} (hash only, both layouts) or {@link #getHeadTriple} (full
+ *       triple, legacy entries surface seq=0/hlc=0). Updated only via the two CAS methods, the
+ *       mechanism behind invariant I2 (no chain break after ack) and I4 (no double primary per
+ *       shard).
  *   <li>{@code cf_dedup} — idempotency-token → resulting event hash, the index behind invariant I3
  *       (no duplicate ack per idempotency token). Mutated only via {@link #putDedupEntry(byte[],
  *       EventHash)}, an atomic put-if-absent.
@@ -222,7 +222,10 @@ public class CasStore implements AutoCloseable {
             } else {
                 tx.rollback();
                 throw new CasStoreException(
-                        "Corrupt cf_heads value for " + key + ": unexpected length " + current.length);
+                        "Corrupt cf_heads value for "
+                                + key
+                                + ": unexpected length "
+                                + current.length);
             }
             if (!currentHash.equals(expectedHash)) {
                 tx.rollback();
@@ -286,10 +289,10 @@ public class CasStore implements AutoCloseable {
      * triple (hash + producerSeq + hlc) for the producer / shard, or {@link Optional#empty()} when
      * no head has ever been written.
      *
-     * <p>Backward compatible: if the on-disk value was written by the legacy
-     * {@link #compareAndSwap(String, EventHash, EventHash)} path (32 bytes — hash only), this
-     * method synthesises a triple with {@code producerSeq = 0} and {@code hlc = 0}. New writers
-     * SHOULD use {@link #compareAndSwapTriple} so subsequent reads carry real seq + hlc.
+     * <p>Backward compatible: if the on-disk value was written by the legacy {@link
+     * #compareAndSwap(String, EventHash, EventHash)} path (32 bytes — hash only), this method
+     * synthesises a triple with {@code producerSeq = 0} and {@code hlc = 0}. New writers SHOULD use
+     * {@link #compareAndSwapTriple} so subsequent reads carry real seq + hlc.
      */
     public Optional<io.onde.sdk.persistence.ChainHead> getHeadTriple(
             String producerId, int shardId) {
@@ -311,8 +314,8 @@ public class CasStore implements AutoCloseable {
      * head at {@code key} with the full {@code next} triple, but only if the current on-disk hash
      * equals {@code expected.hash()}. seq + hlc on {@code expected} are NOT compared — they are
      * informational and may be best-effort zero on legacy entries; the CAS contract is hash-based
-     * to preserve compatibility with the legacy {@link #compareAndSwap(String, EventHash, EventHash)}
-     * path that may have written the prior value.
+     * to preserve compatibility with the legacy {@link #compareAndSwap(String, EventHash,
+     * EventHash)} path that may have written the prior value.
      *
      * <p>Writes a 48-byte value layout:
      *
@@ -322,8 +325,8 @@ public class CasStore implements AutoCloseable {
      *   [40 .. 48)  int64 BE  — next.hlc()
      * </pre>
      *
-     * @return {@code true} on success, {@code false} if the on-disk hash did not match
-     *     {@code expected.hash()} or another transaction committed a conflicting write
+     * @return {@code true} on success, {@code false} if the on-disk hash did not match {@code
+     *     expected.hash()} or another transaction committed a conflicting write
      */
     public boolean compareAndSwapTriple(
             String key,
@@ -348,7 +351,10 @@ public class CasStore implements AutoCloseable {
             } else {
                 tx.rollback();
                 throw new CasStoreException(
-                        "Corrupt cf_heads value for " + key + ": unexpected length " + current.length);
+                        "Corrupt cf_heads value for "
+                                + key
+                                + ": unexpected length "
+                                + current.length);
             }
             if (!currentHash.equals(expected.hash())) {
                 tx.rollback();
@@ -385,8 +391,7 @@ public class CasStore implements AutoCloseable {
         if (value.length == EventHash.LENGTH + 16) {
             byte[] hashBytes = new byte[EventHash.LENGTH];
             System.arraycopy(value, 0, hashBytes, 0, EventHash.LENGTH);
-            java.nio.ByteBuffer buf =
-                    java.nio.ByteBuffer.wrap(value, EventHash.LENGTH, 16);
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(value, EventHash.LENGTH, 16);
             long seq = buf.getLong();
             long hlc = buf.getLong();
             return new io.onde.sdk.persistence.ChainHead(new EventHash(hashBytes), seq, hlc);
