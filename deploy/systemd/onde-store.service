@@ -1,0 +1,65 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# 08.01 Phase 4 — systemd unit for bare-metal Onde Store deployments.
+# One unit per node; replicate the file (and the EnvironmentFile) for
+# every node in the cluster.
+#
+# Install:
+#   1. sudo cp onde-store.service /etc/systemd/system/onde-store.service
+#   2. sudo cp /opt/onde-store/store-server-0.1.0.jar /opt/onde-store/
+#   3. sudo cp -r /opt/onde-store/lib/ /opt/onde-store/lib/
+#   4. Create the env file with the customer-issued license key:
+#        sudo install -m 0640 -o onde -g onde \
+#          onde-store.env /etc/onde-store/onde-store.env
+#      (See onde-store.env.example below for the expected contents.)
+#   5. sudo useradd --system --home /var/onde --shell /usr/sbin/nologin onde
+#   6. sudo mkdir -p /var/onde && sudo chown onde:onde /var/onde
+#   7. sudo systemctl daemon-reload
+#   8. sudo systemctl enable --now onde-store.service
+#
+# onde-store.env example:
+#   STORE_LICENSE_KEY=<paste customer-issued JWT here>
+#   ONDE_STORE_NODE_ID=store-1
+#   ONDE_STORE_PORT=7000
+#   ONDE_STORE_TLS=true
+#
+# Logs:
+#   journalctl -u onde-store.service -f
+
+[Unit]
+Description=Onde Store node
+Documentation=https://docs.onde.io/store
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=onde
+Group=onde
+WorkingDirectory=/opt/onde-store
+EnvironmentFile=/etc/onde-store/onde-store.env
+ExecStart=/usr/bin/java -jar /opt/onde-store/store-server-0.1.0.jar \
+    --port=${ONDE_STORE_PORT} \
+    --data-dir=/var/onde \
+    --node-id=${ONDE_STORE_NODE_ID} \
+    --tls=${ONDE_STORE_TLS}
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Hardening — Store handles customer cryptographic material, so lock
+# down the ambient capability surface.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/onde
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

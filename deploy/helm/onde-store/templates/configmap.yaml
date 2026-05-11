@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# 08.01 Phase 4 — minimal store.yaml ConfigMap. The contents are
+# consumed by the Store node's eventual YAML loader (08.02). For
+# v0.1.0 the runtime ignores everything except the telemetry stanza;
+# the rest is forward-compatible scaffolding.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "onde-store.fullname" . }}-config
+  labels:
+    {{- include "onde-store.labels" . | nindent 4 }}
+data:
+  store.yaml: |
+    cluster:
+      replicas: {{ .Values.replicaCount }}
+    grpc:
+      port: {{ .Values.grpc.port }}
+    metrics:
+      port: {{ .Values.metrics.port }}
+    tls:
+      enabled: {{ .Values.tls.enabled }}
+    telemetry:
+      enabled: {{ .Values.telemetry.enabled }}
+      endpoint: {{ .Values.telemetry.endpoint | quote }}

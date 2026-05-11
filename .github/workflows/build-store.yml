@@ -1,0 +1,206 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# Private build pipeline for the Store Docker image (08.01 Phase 2).
+#
+# Triggers:
+#   - tag push matching `v*` — production release path
+#   - workflow_dispatch         — manual operator-driven release
+#
+# Outputs:
+#   - Docker image tagged `onde-store:0.1.0` (no public registry prefix —
+#     see STRATEGY_DECISIONS.md "private direct delivery")
+#   - CycloneDX SBOM (artifact `sbom-store`)
+#   - cosign signature for the image digest (artifact `cosign-sig-store`)
+#   - Image tarball + signed Channel-B archive
+#     `onde-store-${VERSION}.tar.gz` (artifact `image-store`)
+#   - Optional GHCR push behind the `push_to_ghcr` workflow input
+#
+# Unlike the Witness pipeline, Store is a single image (no per-adapter
+# variants). Multi-region / clustering are runtime configuration, not
+# build-time selection (08.01 §"Private build pipeline").
+#
+# GHCR push is DISABLED by default and gated on the `push_to_ghcr` input
+# flag. The Aryamind private GHCR org and per-customer team must be
+# provisioned manually before flipping the flag (see EXECUTION_NOTES.md
+# "operator manual actions").
+
+name: Build Store (private)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      push_to_ghcr:
+        description: 'Push to private GHCR (requires GHCR_PAT secret + org provisioned)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  # `packages: write` is needed iff push_to_ghcr is true; left at the
+  # workflow level so the optional step's reviewer can audit the surface.
+  packages: write
+  id-token: write
+
+env:
+  STORE_VERSION: '0.1.0'
+  IMAGE_NAME: 'onde-store'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve image tag
+        id: imgtag
+        run: |
+          # Tag locally only; no registry prefix (08.01 §"NOT published to
+          # any public container registry").
+          echo "image=${IMAGE_NAME}:${STORE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tarball=${IMAGE_NAME}-${STORE_VERSION}.tar" >> "$GITHUB_OUTPUT"
+          echo "archive=${IMAGE_NAME}-${STORE_VERSION}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout onde-store
+        uses: actions/checkout@v4
+        with:
+          path: onde-store
+
+      # The Apache 2.0 sister modules (onde-protocol, onde-verify,
+      # onde-sdk-java-core) live in their own repos and are pulled into
+      # the local Maven cache here so the Store build resolves them
+      # without a real Maven Central deploy. Real production builds will
+      # consume them from the customer's private mirror — see
+      # EXECUTION_NOTES.md.
+      - name: Checkout onde-protocol
+        uses: actions/checkout@v4
+        with:
+          repository: aryamind-tech/onde-protocol
+          path: onde-protocol
+      - name: Checkout onde-verify
+        uses: actions/checkout@v4
+        with:
+          repository: aryamind-tech/onde-verify
+          path: onde-verify
+      - name: Checkout onde-sdk-java
+        uses: actions/checkout@v4
+        with:
+          repository: aryamind-tech/onde-sdk-java
+          path: onde-sdk-java
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Install foundational deps locally
+        run: |
+          for repo in onde-protocol onde-verify onde-sdk-java; do
+            (cd "$repo" && mvn -B -ntp -DskipTests install)
+          done
+
+      - name: Build Store JAR (skip tests; CI workflow gates tests)
+        working-directory: onde-store
+        run: mvn -B -ntp -DskipTests package
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (local tag, no push)
+        working-directory: onde-store
+        run: |
+          docker build \
+            -t ${{ steps.imgtag.outputs.image }} \
+            -f deploy/docker/Dockerfile \
+            .
+
+      - name: Generate SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.imgtag.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-store.cdx.json
+          upload-artifact: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign image with cosign
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          # Sign the locally-built image and emit the detached signature
+          # alongside the tarball. The COSIGN_PRIVATE_KEY secret is the
+          # Aryamind release-signing key (operator manual action: bind in
+          # repository Settings → Secrets, see EXECUTION_NOTES.md).
+          if [ -z "${COSIGN_PRIVATE_KEY:-}" ]; then
+            echo "::warning::COSIGN_PRIVATE_KEY secret unset — skipping signature"
+            echo "skip" > cosign-status.txt
+          else
+            cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
+              --output-signature cosign-sig-store.sig \
+              --output-certificate cosign-cert-store.pem \
+              ${{ steps.imgtag.outputs.image }}
+            echo "signed" > cosign-status.txt
+          fi
+
+      - name: Save image as gzipped tar (Channel B archive)
+        run: |
+          docker save ${{ steps.imgtag.outputs.image }} \
+            -o ${{ steps.imgtag.outputs.tarball }}
+          gzip -k -9 ${{ steps.imgtag.outputs.tarball }}
+          sha256sum ${{ steps.imgtag.outputs.archive }} \
+            > ${{ steps.imgtag.outputs.archive }}.sha256
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-store
+          path: sbom-store.cdx.json
+          retention-days: 90
+
+      - name: Upload cosign signature artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosign-sig-store
+          path: |
+            cosign-sig-store.sig
+            cosign-cert-store.pem
+            cosign-status.txt
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Upload image tarball artifact (operator pulls from here)
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-store
+          path: |
+            ${{ steps.imgtag.outputs.archive }}
+            ${{ steps.imgtag.outputs.archive }}.sha256
+          retention-days: 90
+
+      # ----------------------------------------------------------------
+      # Optional: push to private GHCR. DISABLED by default. Flip the
+      # `push_to_ghcr` workflow input to true once the operator has
+      # provisioned the Aryamind private org + per-customer team and
+      # bound `GHCR_PAT` in repository secrets. See EXECUTION_NOTES.md
+      # for the manual provisioning procedure (08.01 Phase 2).
+      # ----------------------------------------------------------------
+      - name: Login to GHCR (private)
+        if: ${{ inputs.push_to_ghcr == true }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_PAT }}
+
+      - name: Tag + push to private GHCR
+        if: ${{ inputs.push_to_ghcr == true }}
+        run: |
+          PRIVATE_TAG="ghcr.io/aryamind-private/${IMAGE_NAME}:${STORE_VERSION}"
+          docker tag ${{ steps.imgtag.outputs.image }} "${PRIVATE_TAG}"
+          docker push "${PRIVATE_TAG}"

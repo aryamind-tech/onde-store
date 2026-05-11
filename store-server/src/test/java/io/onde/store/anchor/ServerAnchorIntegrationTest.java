@@ -36,8 +36,8 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>Spins up an {@link OndeNodeServer} with a {@link MockTsaServer} stand-in for the real TSA, so
  * the full path executes — JDK HTTP client → in-process BC TSP token generation → DER token
- * extraction → {@link DefaultStoreAnchorEmitter} → {@link io.onde.store.producer.ProducerContext}
- * → chain leaf — exactly as a production node would, but with NO real network calls.
+ * extraction → {@link DefaultStoreAnchorEmitter} → {@link io.onde.store.producer.ProducerContext} →
+ * chain leaf — exactly as a production node would, but with NO real network calls.
  *
  * <p>Per the prompt's hard rule: tests never reach DigiCert / FreeTSA. {@link MockTsaServer} runs
  * on 127.0.0.1.
@@ -131,7 +131,8 @@ class ServerAnchorIntegrationTest {
             // fired in start(), independent of whether any tick has actually run.
             try (MockTsaServer mock = MockTsaServer.start();
                     OndeNodeServer server =
-                            OndeNodeServer.startWithTsaClient(config, new MockClientFromMock(mock))) {
+                            OndeNodeServer.startWithTsaClient(
+                                    config, new MockClientFromMock(mock))) {
                 // No tick driven — we are only asserting the startup notice.
                 assertThat(capturedErr.toString())
                         .contains("[time-anchoring]")

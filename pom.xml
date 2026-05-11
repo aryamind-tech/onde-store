@@ -59,6 +59,13 @@
         <commons-math3.version>3.6.1</commons-math3.version>
         <junit.version>5.11.3</junit.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <!-- License-key verification (08.01 Phase 3). Same JWT library as
+             onde-witness uses for the matching Phase 4 wiring (07.02). -->
+        <nimbus-jose-jwt.version>9.41.2</nimbus-jose-jwt.version>
+        <!-- AssertJ + Mockito for the new license/telemetry unit tests
+             (08.01 Phases 3 & 6). -->
+        <assertj.version>3.26.3</assertj.version>
+        <mockito.version>5.14.2</mockito.version>
 
         <!-- Apache 2.0 sister modules. -->
         <onde-protocol.version>0.1.0-SNAPSHOT</onde-protocol.version>
@@ -196,6 +203,30 @@
                 <version>${junit.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+
+            <!-- 08.01 Phase 3 — license-key JWT verification. Same library
+                 + version as onde-witness (07.02 Phase 4) so a future
+                 shared-library refactor remains painless. -->
+            <dependency>
+                <groupId>com.nimbusds</groupId>
+                <artifactId>nimbus-jose-jwt</artifactId>
+                <version>${nimbus-jose-jwt.version}</version>
+            </dependency>
+
+            <!-- 08.01 — extra test-scope deps for the new license/telemetry
+                 unit tests. AssertJ matches onde-witness; Mockito is needed
+                 to keep the telemetry HttpClient under test without a real
+                 outbound call. -->
+            <dependency>
+                <groupId>org.assertj</groupId>
+                <artifactId>assertj-core</artifactId>
+                <version>${assertj.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.mockito</groupId>
+                <artifactId>mockito-core</artifactId>
+                <version>${mockito.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

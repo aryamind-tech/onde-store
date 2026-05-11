@@ -1,0 +1,125 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# 08.01 Phase 5 — sample Prometheus alerting rules for an Onde Store
+# cluster. Apply via the standard PrometheusRule CRD (kube-prometheus,
+# Prometheus Operator) or paste into a vanilla Prometheus
+# `rule_files:` entry.
+#
+# Reference dashboards (Grafana JSON) are intentionally deferred to
+# 13-08.04. Threshold tuning lives in 12-08.03 (operations runbook);
+# the values below are conservative defaults safe for a fresh pilot.
+
+groups:
+  - name: onde-store.replication
+    interval: 30s
+    rules:
+      - alert: OndeStoreReplicationLagHigh
+        expr: max by (cluster) (onde_replication_lag_seconds) > 5
+        for: 2m
+        labels:
+          severity: warning
+          component: store
+        annotations:
+          summary: "Onde Store replication lag above 5s for 2m"
+          description: |
+            At least one Store node in cluster {{ $labels.cluster }} is more
+            than 5 seconds behind its primary on the active set. Sustained
+            lag > 30s triggers automatic failover; this warning gives the
+            operator a chance to investigate first.
+          runbook_url: "https://docs.onde.io/store/runbook#replication-lag"
+
+      - alert: OndeStoreReplicationLagCritical
+        expr: max by (cluster) (onde_replication_lag_seconds) > 30
+        for: 1m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store replication lag above 30s — failover imminent"
+          description: |
+            A backup in cluster {{ $labels.cluster }} has fallen far enough
+            behind that the fenced-handover policy will eject it from the
+            active set within the next minute.
+          runbook_url: "https://docs.onde.io/store/runbook#replication-lag"
+
+      - alert: OndeStoreActiveSetUnderprovisioned
+        expr: min by (cluster) (onde_active_set_size) < 2
+        for: 1m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store active set below 2 nodes"
+          description: |
+            Cluster {{ $labels.cluster }} no longer has a quorum capable of
+            tolerating a single failure. Add capacity or restore failed
+            nodes immediately.
+          runbook_url: "https://docs.onde.io/store/runbook#active-set"
+
+  - name: onde-store.storage
+    interval: 30s
+    rules:
+      - alert: OndeStoreDiskUsageHigh
+        expr: |
+          (
+            node_filesystem_size_bytes{mountpoint="/var/onde"}
+            - node_filesystem_avail_bytes{mountpoint="/var/onde"}
+          )
+          / node_filesystem_size_bytes{mountpoint="/var/onde"} > 0.80
+        for: 10m
+        labels:
+          severity: warning
+          component: store
+        annotations:
+          summary: "Onde Store data volume above 80% on {{ $labels.instance }}"
+          description: |
+            RocksDB + segment files are using more than 80% of /var/onde on
+            {{ $labels.instance }}. Provision additional storage or expand
+            the PVC before write amplification stalls compaction.
+
+      - alert: OndeStoreDiskUsageCritical
+        expr: |
+          (
+            node_filesystem_size_bytes{mountpoint="/var/onde"}
+            - node_filesystem_avail_bytes{mountpoint="/var/onde"}
+          )
+          / node_filesystem_size_bytes{mountpoint="/var/onde"} > 0.95
+        for: 5m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store data volume above 95% on {{ $labels.instance }}"
+          description: |
+            Less than 5% free on /var/onde. The node will refuse new writes
+            once compaction headroom runs out. Expand storage now.
+
+  - name: onde-store.process
+    interval: 30s
+    rules:
+      - alert: OndeStoreNodeDown
+        expr: up{job="onde-store"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store node {{ $labels.instance }} unreachable"
+          description: |
+            Prometheus has been unable to scrape {{ $labels.instance }} for
+            2 minutes. Verify the pod / unit is running and that the
+            metrics port (9090) is reachable.
+
+      - alert: OndeStoreCpuHigh
+        expr: |
+          rate(process_cpu_seconds_total{job="onde-store"}[5m]) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          component: store
+        annotations:
+          summary: "Onde Store node {{ $labels.instance }} CPU > 85%"
+          description: |
+            Sustained CPU pressure usually means RocksDB compaction is
+            falling behind. Check `onde_compaction_pending_bytes` and
+            consider increasing the node's CPU allocation.

@@ -12,7 +12,12 @@ package io.onde.store;
 
 import io.onde.store.crypto.PassphraseProvider;
 import io.onde.store.internal.crypto.NodeIdentity;
+import io.onde.store.license.LicenseKey;
+import io.onde.store.license.LicenseVerificationException;
+import io.onde.store.license.LicenseVerifier;
 import io.onde.store.producer.ProducerContext;
+import io.onde.store.telemetry.StoreTelemetryConfig;
+import io.onde.store.telemetry.TelemetryReporter;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Duration;
@@ -46,10 +51,51 @@ import java.util.Objects;
  */
 public final class OndeNodeMain {
 
+    /** Env var name for the commercial license key (08.01 Phase 3). */
+    public static final String LICENSE_ENV_VAR = "STORE_LICENSE_KEY";
+
+    /** CLI flag prefix for the commercial license key (08.01 Phase 3). */
+    public static final String LICENSE_FLAG = "--license-key=";
+
     private OndeNodeMain() {}
 
     public static void main(String[] args) throws Exception {
-        Args parsed = Args.parse(args);
+        // 08.01 Phase 3 — license key is consumed before any pipeline wiring
+        // so an invalid key fails fast (exit 2) before opening sockets, gRPC
+        // ports, or RocksDB column families. The CLI flag wins over the env
+        // var. Kept consistent with witness-server (07.02 Phase 4).
+        String licenseKeyArg = null;
+        java.util.List<String> remaining = new java.util.ArrayList<>(args.length);
+        for (String arg : args) {
+            if (arg.startsWith(LICENSE_FLAG)) {
+                licenseKeyArg = arg.substring(LICENSE_FLAG.length());
+            } else {
+                remaining.add(arg);
+            }
+        }
+        String licenseKey = licenseKeyArg != null ? licenseKeyArg : System.getenv(LICENSE_ENV_VAR);
+        try {
+            verifyLicense(licenseKey, LicenseVerifier.fromBundledKey());
+        } catch (LicenseVerificationException e) {
+            System.err.println("FATAL: " + e.getMessage());
+            System.exit(2);
+            return;
+        }
+
+        // 08.01 Phase 6 — instantiate the telemetry reporter so the wire
+        // path is exercised at startup. No outbound call here; the reporter
+        // refuses to send when telemetry is disabled (default). Real
+        // operator opt-in arrives via the store.yaml loader landing in
+        // 08.02; for v0.1.0 the runtime always boots with telemetry off.
+        TelemetryReporter telemetry = new TelemetryReporter(StoreTelemetryConfig.disabled());
+        if (telemetry.isEnabled()) {
+            System.out.println("[telemetry] enabled: endpoint=" + telemetry.endpoint());
+        } else {
+            System.out.println(
+                    "[telemetry] disabled (opt-in via store.yaml, see 08.02 deploy guide).");
+        }
+
+        Args parsed = Args.parse(remaining.toArray(new String[0]));
 
         NodeIdentity identity;
         if (parsed.pkcs11Library != null) {
@@ -94,6 +140,23 @@ public final class OndeNodeMain {
                 "[onde] node %s listening on :%d (data=%s, producer=%s/%d)%n",
                 parsed.nodeId, server.port(), parsed.dataDir, parsed.producerId, parsed.shardId);
         server.awaitTermination();
+    }
+
+    /**
+     * Verify the supplied license key and emit a startup log line carrying customer + tier +
+     * expiry. Visible for tests; called from {@link #main(String[])} before any pipeline wiring so
+     * that an invalid license fails fast before opening sockets (08.01 Phase 3).
+     */
+    static LicenseKey verifyLicense(String licenseKey, LicenseVerifier verifier) {
+        LicenseKey decoded = verifier.verify(licenseKey);
+        System.out.println(
+                "[license] verified: customer="
+                        + decoded.customerId()
+                        + ", tier="
+                        + decoded.tier()
+                        + ", expires_at="
+                        + decoded.expiresAt());
+        return decoded;
     }
 
     /**

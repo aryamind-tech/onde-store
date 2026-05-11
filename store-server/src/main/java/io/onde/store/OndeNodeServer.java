@@ -145,7 +145,8 @@ public final class OndeNodeServer implements AutoCloseable {
     /**
      * Variant accepting a custom {@link StoreTsaClient} for the bundled time-anchor scheduler. The
      * primary use is integration tests that wire a mock TSA (no real network) — production
-     * deployments use the JDK-HTTP {@link HttpStoreTsaClient} via {@link #start(OndeNodeServerConfig)}.
+     * deployments use the JDK-HTTP {@link HttpStoreTsaClient} via {@link
+     * #start(OndeNodeServerConfig)}.
      */
     public static OndeNodeServer startWithTsaClient(
             OndeNodeServerConfig config, StoreTsaClient tsaClient) throws IOException {
@@ -526,12 +527,10 @@ public final class OndeNodeServer implements AutoCloseable {
                 if (isBundledDefaults(anchoringConfig)) {
                     System.err.printf(
                             "[time-anchoring] Store node %s is anchoring producer chain '%s'"
-                                + " against the bundled FreeTSA + DigiCert TSA list every %s."
-                                + " Disable with .timeAnchoring(StoreTimeAnchoringConfig.disabled())"
-                                + " or configure a custom TSA list to suppress this notice.%n",
-                            config.nodeId(),
-                            config.producerId(),
-                            anchoringConfig.cadence());
+                                    + " against the bundled FreeTSA + DigiCert TSA list every %s."
+                                    + " Disable with .timeAnchoring(StoreTimeAnchoringConfig.disabled())"
+                                    + " or configure a custom TSA list to suppress this notice.%n",
+                            config.nodeId(), config.producerId(), anchoringConfig.cadence());
                 }
             } catch (RuntimeException e) {
                 // Anchor wiring must never block server startup — D50.3. If construction fails for

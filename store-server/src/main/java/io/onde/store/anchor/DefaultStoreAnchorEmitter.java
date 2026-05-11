@@ -66,8 +66,7 @@ public final class DefaultStoreAnchorEmitter implements StoreAnchorEmitter {
             // contract enforces the 32-byte chain-head length and the non-empty token. The
             // resulting bytes are byte-identical to what every cross-impl verifier (Java, Python,
             // WASM) re-encodes for cross-impl conformance vectors.
-            byte[] payload =
-                    ExternalTimeAnchorCodec.encode(chainHead, token, tsaIdentity, hlc);
+            byte[] payload = ExternalTimeAnchorCodec.encode(chainHead, token, tsaIdentity, hlc);
             producer.writeLifecycleEvent(payload, LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR);
             LOG.debug(
                     "emitted ExternalTimeAnchor on producer {} via TSA {} (payload={}b, token={}b,"

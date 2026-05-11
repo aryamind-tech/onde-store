@@ -107,6 +107,13 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- 08.01 Phase 3 — commercial license-key JWT verification.
+             Mirrors the onde-witness Phase 4 wiring (07.02). -->
+        <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>nimbus-jose-jwt</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
@@ -115,6 +122,13 @@
         <dependency>
             <groupId>org.assertj</groupId>
             <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 08.01 Phase 6 — telemetry-reporter HttpClient mock; keeps the
+             wire path under test without an actual outbound call. -->
+        <dependency>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
             <scope>test</scope>
         </dependency>
 
@@ -147,6 +161,11 @@
     </dependencies>
 
     <build>
+        <!-- 08.01 Phase 2 — fix the jar finalName so the Docker COPY glob
+             (store-server-*.jar) hits exactly one jar regardless of
+             classifier. -->
+        <finalName>store-server-${project.version}</finalName>
+
         <!-- os-maven-plugin exposes ${os.detected.classifier}, needed for the
              protoc-binary and grpc-java-plugin artefact coordinates. -->
         <extensions>
@@ -195,6 +214,43 @@
                                     <version>${jmh.version}</version>
                                 </path>
                             </annotationProcessorPaths>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- 08.01 Phase 2 — manifest entry-point + classpath so the
+                 Docker entrypoint's `java -jar store-server.jar` finds
+                 every transitive dep at runtime. Mirrors the
+                 witness-server layout (07.02 Phase 2). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifest>
+                            <mainClass>io.onde.store.OndeNodeMain</mainClass>
+                            <addClasspath>true</addClasspath>
+                            <classpathPrefix>lib/</classpathPrefix>
+                        </manifest>
+                    </archive>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.7.1</version>
+                <executions>
+                    <execution>
+                        <id>copy-dependencies</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-dependencies</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/lib</outputDirectory>
+                            <overWriteReleases>false</overWriteReleases>
+                            <overWriteSnapshots>true</overWriteSnapshots>
                         </configuration>
                     </execution>
                 </executions>

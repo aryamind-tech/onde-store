@@ -1,0 +1,91 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# 08.01 Phase 4 — minimal Deployment for the Store node. Operators who
+# need stable identities or per-node PVCs should override this with a
+# StatefulSet (template will land in 08.02). The v0.1.0 chart keeps the
+# surface small: Deployment + Service + ConfigMap is enough for a
+# single-region pilot per the 08.01 acceptance criteria.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "onde-store.fullname" . }}
+  labels:
+    {{- include "onde-store.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "onde-store.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "onde-store.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Force pod restart when the ConfigMap changes (helm upgrade).
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- if .Values.image.pullSecretName }}
+      imagePullSecrets:
+        - name: {{ .Values.image.pullSecretName }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: onde-store
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.grpc.port }}
+              protocol: TCP
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+          env:
+            - name: STORE_LICENSE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.licenseKeySecret.name | quote }}
+                  key: {{ .Values.licenseKeySecret.key | quote }}
+            - name: ONDE_STORE_PORT
+              value: {{ .Values.grpc.port | quote }}
+            - name: ONDE_STORE_DATA_DIR
+              value: "/var/onde"
+            - name: ONDE_STORE_TLS
+              value: {{ .Values.tls.enabled | quote }}
+            - name: ONDE_STORE_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: config
+              mountPath: /etc/onde-store
+              readOnly: true
+            {{- if .Values.persistence.enabled }}
+            - name: data
+              mountPath: /var/onde
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "onde-store.fullname" . }}-config
+        {{- if .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

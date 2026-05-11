@@ -1,0 +1,70 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# 08.01 Phase 4 — three-node single-machine Onde Store cluster for
+# development and pilot deployments. Production clusters should use the
+# Helm chart in deploy/helm/onde-store instead.
+#
+# Usage:
+#   1. Pre-load the image:
+#        docker load -i onde-store-0.1.0.tar.gz
+#   2. Export the customer-issued license:
+#        export STORE_LICENSE_KEY="$(cat license-key.jwt)"
+#   3. Bring the cluster up:
+#        docker compose -f deploy/docker-compose.yml up -d
+#   4. Tail logs:
+#        docker compose -f deploy/docker-compose.yml logs -f
+#
+# Three nodes match the smallest production-recommended Store cluster
+# size (spec §"Replication and active set" — 2-of-3 active set tolerates
+# one failure).
+
+services:
+  onde-store-1:
+    image: onde-store:0.1.0
+    container_name: onde-store-1
+    restart: unless-stopped
+    environment:
+      STORE_LICENSE_KEY: ${STORE_LICENSE_KEY:?STORE_LICENSE_KEY env var must be set}
+      ONDE_STORE_NODE_ID: store-1
+      ONDE_STORE_PORT: "7001"
+      ONDE_STORE_TLS: "false"   # dev-only; production uses tls=true
+    ports:
+      - "7001:7001"
+      - "9091:9090"
+    volumes:
+      - store-1-data:/var/onde
+
+  onde-store-2:
+    image: onde-store:0.1.0
+    container_name: onde-store-2
+    restart: unless-stopped
+    environment:
+      STORE_LICENSE_KEY: ${STORE_LICENSE_KEY:?STORE_LICENSE_KEY env var must be set}
+      ONDE_STORE_NODE_ID: store-2
+      ONDE_STORE_PORT: "7002"
+      ONDE_STORE_TLS: "false"
+    ports:
+      - "7002:7002"
+      - "9092:9090"
+    volumes:
+      - store-2-data:/var/onde
+
+  onde-store-3:
+    image: onde-store:0.1.0
+    container_name: onde-store-3
+    restart: unless-stopped
+    environment:
+      STORE_LICENSE_KEY: ${STORE_LICENSE_KEY:?STORE_LICENSE_KEY env var must be set}
+      ONDE_STORE_NODE_ID: store-3
+      ONDE_STORE_PORT: "7003"
+      ONDE_STORE_TLS: "false"
+    ports:
+      - "7003:7003"
+      - "9093:9090"
+    volumes:
+      - store-3-data:/var/onde
+
+volumes:
+  store-1-data:
+  store-2-data:
+  store-3-data:

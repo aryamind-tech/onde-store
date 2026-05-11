@@ -50,9 +50,9 @@ import org.bouncycastle.tsp.TimeStampTokenGenerator;
  * → producer-chain path WITHOUT touching the public internet.
  *
  * <p>Mirrors the recipe in {@code onde-verify}'s {@code TestTsa} but wraps it in a JDK {@code
- * com.sun.net.httpserver.HttpServer} so the production HTTP client (which only knows how to POST
- * to a real URL) can exercise its own DER encode/decode path. Tests never call real DigiCert /
- * FreeTSA endpoints.
+ * com.sun.net.httpserver.HttpServer} so the production HTTP client (which only knows how to POST to
+ * a real URL) can exercise its own DER encode/decode path. Tests never call real DigiCert / FreeTSA
+ * endpoints.
  */
 final class MockTsaServer implements AutoCloseable {
 
@@ -115,11 +115,11 @@ final class MockTsaServer implements AutoCloseable {
                                 new org.bouncycastle.asn1.x509.AlgorithmIdentifier(
                                         TSPAlgorithms.SHA256)),
                         new ASN1ObjectIdentifier("1.2.3.4.5"));
-        gen.addCertificates(
-                new org.bouncycastle.util.CollectionStore<>(java.util.List.of(holder)));
+        gen.addCertificates(new org.bouncycastle.util.CollectionStore<>(java.util.List.of(holder)));
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        MockTsaServer mock = new MockTsaServer(server, server.getAddress().getPort(), gen, fixedGenTime);
+        MockTsaServer mock =
+                new MockTsaServer(server, server.getAddress().getPort(), gen, fixedGenTime);
         server.createContext("/tsr", new TsrHandler(mock));
         server.start();
         // touch the cert so a future test that wants to assert chain-of-trust can pull it.

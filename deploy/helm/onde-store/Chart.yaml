@@ -1,0 +1,24 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# Onde Store Helm chart — minimal v0.1.0 deployment surface (08.01
+# Phase 4). Skips ingress/HPA/PDB; those land when the operator-driven
+# spec for Store on Kubernetes stabilises (post-MVP per
+# STRATEGY_DECISIONS.md).
+apiVersion: v2
+name: onde-store
+description: Producer-owned verifiable event store. Commercial Onde module.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - onde
+  - event-store
+  - verifiable
+  - commercial
+home: https://onde.io
+sources:
+  - https://github.com/aryamind-private/onde-store
+maintainers:
+  - name: Aryamind
+    email: support@onde.io
+icon: https://onde.io/assets/onde-store.png

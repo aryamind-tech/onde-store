@@ -27,15 +27,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Unit tests for {@link DefaultStoreAnchorEmitter} (D50.7 / 09.07.1.2). Exercises the path from
- * the SPI's {@code emitAnchor} call through to a chain leaf with the right schema_hash and the
- * right ExternalTimeAnchor proto contents — byte-for-byte equal to {@code
+ * Unit tests for {@link DefaultStoreAnchorEmitter} (D50.7 / 09.07.1.2). Exercises the path from the
+ * SPI's {@code emitAnchor} call through to a chain leaf with the right schema_hash and the right
+ * ExternalTimeAnchor proto contents — byte-for-byte equal to {@code
  * ExternalTimeAnchorCodec.encode(...)} so cross-impl conformance vectors keep matching.
  */
 class DefaultStoreAnchorEmitterTest {
 
     @Test
-    @DisplayName("emitAnchor writes a chain leaf whose payload byte-equals ExternalTimeAnchorCodec.encode")
+    @DisplayName(
+            "emitAnchor writes a chain leaf whose payload byte-equals ExternalTimeAnchorCodec.encode")
     void emitAnchorWritesChainLeafByteEqualToCodec(@TempDir Path tmp) throws IOException {
         KeyPair kp = new KeyManager().generateKeyPair();
         try (ProducerContext producer = openProducer(tmp, kp)) {
@@ -84,11 +85,7 @@ class DefaultStoreAnchorEmitterTest {
 
             new DefaultStoreAnchorEmitter(producer)
                     .emitAnchor(
-                            "some-other-producer",
-                            new byte[32],
-                            new byte[] {0x30, 0x00},
-                            "X",
-                            1L);
+                            "some-other-producer", new byte[32], new byte[] {0x30, 0x00}, "X", 1L);
 
             assertThat(producer.currentHead()).isEqualTo(headBefore);
         }

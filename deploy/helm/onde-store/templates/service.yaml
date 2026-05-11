@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Aryamind SARL. All rights reserved.
+#
+# 08.01 Phase 4 — Service exposing the gRPC client + replication port
+# and the Prometheus metrics port. ClusterIP by default; expose via
+# Ingress / Gateway as required.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "onde-store.fullname" . }}
+  labels:
+    {{- include "onde-store.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  # Headless so peers can resolve individual pod IPs for replication.
+  clusterIP: None
+  selector:
+    {{- include "onde-store.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: grpc
+      port: {{ .Values.grpc.port }}
+      targetPort: grpc
+      protocol: TCP
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
