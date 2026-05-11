@@ -81,16 +81,21 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-          server-id: github-packages
-          server-username: GITHUB_ACTOR
-          server-password: GITHUB_TOKEN
+          # No server-id here: repo-committed settings.xml provides one
+          # <server> per id (github-packages + github-onde-protocol +
+          # github-onde-verify + github-onde-sdk-java) so Maven matches
+          # credentials to every GitHub Packages endpoint.
 
       - name: Build Store JAR (skip tests; CI workflow gates tests)
         working-directory: onde-store
         env:
           GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: mvn -B -ntp -DskipTests package
+          # Cross-repo dep resolution (onde-protocol / onde-verify /
+          # onde-sdk-java) needs read access to other aryamind-tech/*
+          # packages; secrets.GITHUB_TOKEN only grants OWN-repo access.
+          GITHUB_TOKEN_READ: ${{ secrets.ONDE_PACKAGES_PAT }}
+          GITHUB_TOKEN: ${{ secrets.ONDE_PACKAGES_PAT }}
+        run: mvn -B -ntp -s settings.xml -DskipTests package
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
