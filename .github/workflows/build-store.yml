@@ -33,7 +33,12 @@ on:
   workflow_dispatch:
     inputs:
       push_to_ghcr:
-        description: 'Push to private GHCR (requires GHCR_PAT secret + org provisioned)'
+        description: 'Push to private GHCR (requires GHCR_PAT secret)'
+        required: true
+        default: false
+        type: boolean
+      push_to_r2:
+        description: 'Upload signed release bundle to Cloudflare R2 (requires R2_* secrets)'
         required: true
         default: false
         type: boolean
@@ -197,11 +202,55 @@ jobs:
           retention-days: 90
 
       # ----------------------------------------------------------------
+      # Optional: upload signed release bundle to Cloudflare R2 (Channel B).
+      # DISABLED by default. Flip `push_to_r2` to true once the operator
+      # has provisioned the R2 bucket `aryamind-onde-releases` and bound
+      # R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_ACCOUNT_ID in repo
+      # secrets (MANUAL_ACTIONS §8.4). R2 is S3-compatible; customer
+      # Channel B download URLs are pre-signed against this bucket.
+      # ----------------------------------------------------------------
+      - name: Configure R2 credentials (S3-compatible)
+        if: ${{ inputs.push_to_r2 == true }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          aws-region: auto
+
+      - name: Upload release bundle to R2
+        if: ${{ inputs.push_to_r2 == true }}
+        env:
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          R2_BUCKET: aryamind-onde-releases
+          R2_PREFIX: store/${{ env.STORE_VERSION }}
+          ARCHIVE: ${{ steps.imgtag.outputs.archive }}
+        run: |
+          set -euo pipefail
+          DEST="s3://${R2_BUCKET}/${R2_PREFIX}/"
+          ENDPOINT_FLAG="--endpoint-url ${R2_ENDPOINT}"
+          for f in \
+              "${ARCHIVE}" \
+              "${ARCHIVE}.sha256" \
+              "cosign-sig-store.sig" \
+              "cosign-cert-store.pem" \
+              "cosign-status.txt" \
+              "sbom-store.cdx.json"; do
+            if [ -f "$f" ]; then
+              aws s3 cp "$f" "${DEST}" ${ENDPOINT_FLAG}
+            else
+              echo "::warning::release bundle file '$f' missing; skipping"
+            fi
+          done
+          echo "::notice::Uploaded release bundle to ${DEST}"
+
+      # ----------------------------------------------------------------
       # Optional: push to private GHCR. DISABLED by default. Flip the
       # `push_to_ghcr` workflow input to true once the operator has
-      # provisioned the Aryamind private org + per-customer team and
-      # bound `GHCR_PAT` in repository secrets. See EXECUTION_NOTES.md
-      # for the manual provisioning procedure (08.01 Phase 2).
+      # bound `GHCR_PAT` in repository secrets. The target is the
+      # existing `aryamind-tech` org (packages-default-private setting
+      # already enabled per operator confirmation); per-customer access
+      # is granted by adding the customer's GitHub user/team to the
+      # repo with the read:packages scope (MANUAL_ACTIONS §8.5).
       # ----------------------------------------------------------------
       - name: Login to GHCR (private)
         if: ${{ inputs.push_to_ghcr == true }}
@@ -214,6 +263,6 @@ jobs:
       - name: Tag + push to private GHCR
         if: ${{ inputs.push_to_ghcr == true }}
         run: |
-          PRIVATE_TAG="ghcr.io/aryamind-private/${IMAGE_NAME}:${STORE_VERSION}"
+          PRIVATE_TAG="ghcr.io/aryamind-tech/${IMAGE_NAME}:${STORE_VERSION}"
           docker tag ${{ steps.imgtag.outputs.image }} "${PRIVATE_TAG}"
           docker push "${PRIVATE_TAG}"
