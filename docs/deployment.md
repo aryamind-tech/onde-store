@@ -1,7 +1,10 @@
 # Onde Store Deployment Guide
 
-End-to-end procedure for deploying a 3-node Onde Store cluster in a single region. The
-procedure is the same on bare metal, VMs, and Kubernetes — only the orchestration differs.
+End-to-end procedure for deploying a 3-node Onde Store cluster in a single region.
+This guide documents the **v0.1.0** deployment surface — the artifacts in
+[`deploy/`](../deploy/) plus the runtime flags accepted by `OndeNodeMain`. Anything
+described as "post-v0.1.0" is a forward reference to a future release; do not rely on
+those fields today.
 
 ## Audience
 
@@ -11,14 +14,15 @@ sync replication). No prior Onde knowledge required.
 
 ## Scope
 
-| In scope                                                       | Out of scope                                              |
-|---------------------------------------------------------------|-----------------------------------------------------------|
-| 3-node single-region cluster (active-leader + 2 backups)      | Multi-region replication                                  |
-| Sync replication with quorum acknowledgement                  | Disaster recovery across geographic regions               |
-| Persistent storage per node (RocksDB segments + Chronicle WAL) | Migration from existing event stores into Store           |
-| Internal cluster networking (gossip, replication)             | Kubernetes operators / Helm charts (basic manifests only) |
-| External gRPC endpoint for SDK clients                         | Multi-cluster federation                                  |
-| Metrics + health-check endpoints                               |                                                           |
+| In scope                                                   | Out of scope                                                  |
+|------------------------------------------------------------|---------------------------------------------------------------|
+| 3-node single-region cluster                               | Multi-region replication                                      |
+| Sync replication with active-set quorum                    | Disaster recovery across geographic regions                   |
+| Persistent storage per node (RocksDB segments + CAS)       | Migration from existing event stores into Store               |
+| Internal cluster networking (gRPC + replication)           | Custom Kubernetes operators                                   |
+| External gRPC endpoint for SDK clients (mTLS, D46)         | Multi-cluster federation                                      |
+| Time-anchoring proofs (FreeTSA + DigiCert, D50.7)          | Customer-managed TSA bring-your-own (post-v0.1.0)             |
+| License-key gated startup (08.01 Phase 3)                  | Per-event entitlement enforcement (post-v0.1.0)               |
 
 ## Estimated time
 
@@ -27,7 +31,25 @@ sync replication). No prior Onde knowledge required.
 | Initial deployment                 | 2-4 hrs  |
 | Post-deployment validation         | 1 hr     |
 | First production traffic (pilot)   | same day |
-| First production traffic (integration with existing apps) | same week |
+
+## Deployment artifacts
+
+This guide references the artifacts shipped under [`deploy/`](../deploy/) — see
+[`deploy/README.md`](../deploy/README.md) for the inventory and quick-start commands.
+The three supported deployment paths (Docker Compose, Helm, systemd) all consume the
+same `onde-store:0.1.0` image and the same set of CLI flags / environment variables.
+
+```
+deploy/
+  docker/                       <- Dockerfile + entrypoint.sh
+  docker-compose.yml            <- 3-node single-host cluster (dev / pilot)
+  helm/onde-store/              <- minimal Helm chart (Deployment + Service + ConfigMap)
+  systemd/onde-store.service    <- bare-metal unit file
+  observability/
+    prometheus-rules.yaml       <- alerting rules (replication lag, disk, node-down)
+```
+
+---
 
 ## Phase 1 — Prerequisites
 
@@ -35,423 +57,414 @@ sync replication). No prior Onde knowledge required.
 
 - **3 hosts** — VMs, bare metal, or Kubernetes nodes — with **different failure domains**
   (different physical disks, different cloud volumes, different availability zones)
-- **Per-host resources**: 8 GB RAM minimum (16 GB recommended), 4+ CPU cores, 100+ GB
-  persistent disk sized to retention policy
+- **Per-host resources** (matches the Helm chart defaults in
+  [`deploy/helm/onde-store/values.yaml`](../deploy/helm/onde-store/values.yaml)):
+  - Requests: 1 CPU, 2 GiB RAM
+  - Limits: 2 CPU, 4 GiB RAM
+  - 100 GiB persistent disk sized to retention policy
 - **SSD recommended**; HDD acceptable for archival workloads only
 
 ### Network
 
 - **Predictable inter-node latency** — target p99 below 5 ms within region
-- **Inter-node ports**: `7000/tcp` (gossip) and `50051/tcp` (gRPC + replication)
-- **Client-to-cluster port**: `50051/tcp` (gRPC)
-- **Operator ports** (optional, internal): `9090/tcp` (Prometheus metrics),
-  `9091/tcp` (health checks)
-- **Time synchronisation**: every node must run `chrony` / `ntpd` against the same NTP
-  source. Replication correctness depends on bounded clock skew.
+- **Single TCP port per node**: `7000/tcp` for both client gRPC and inter-node
+  replication. The `--port` flag controls it (default `7000`).
+- **Operator port** (optional, internal): `9090/tcp` is reserved in the Dockerfile and
+  Helm chart for future Prometheus scraping. The v0.1.0 binary does **not** start an
+  HTTP metrics endpoint of its own — metrics live in the in-process Micrometer registry
+  (`io.onde.store.OndeNodeServer.meterRegistry()`); operators wire their preferred
+  exporter (Prometheus simpleclient HTTP, OTLP, etc.) by extending the runtime.
+  Reference dashboards land in 13-08.04.
+- **Time synchronisation**: every node must run `chrony` / `ntpd`. Replication
+  correctness depends on bounded clock skew, and the bundled time-anchoring scheduler
+  (D50.7) issues TSA requests that fail if the local clock drifts beyond the TSA's
+  accepted window.
 
 ### Persistent storage
 
-- One persistent volume per node, mounted at `/var/lib/onde-store/` (subdirectories
-  `data/`, `wal/`, `queues/`)
-- The volumes must persist across container restarts; loss of any node's volume forces a
-  full rebuild from peers (~~slow on large clusters)
+- One persistent volume per node, mounted at `/var/onde` (the entrypoint default — see
+  [`deploy/docker/entrypoint.sh`](../deploy/docker/entrypoint.sh) `ONDE_STORE_DATA_DIR`).
+- The volume must persist across container / process restarts; loss of any node's volume
+  forces a rebuild from peers.
 - Different failure domains across nodes — losing the same disk hardware should not lose
-  more than one node
+  more than one node.
 
 ### Operating system
 
 - Linux: Ubuntu 22.04+, Debian 12+, RHEL 9+, or Amazon Linux 2023
-- Container runtime: Docker 24+ or Kubernetes 1.28+ (we test against both)
+- Container runtime: Docker 24+ or Kubernetes 1.28+
+- Java is bundled inside the container image (`eclipse-temurin:21-jre-jammy`); for the
+  systemd path you supply your own JRE 21 (the unit calls `/usr/bin/java`).
 
 ### Image distribution
 
-Per [`STRATEGY_DECISIONS.md`](https://github.com/aryamind-tech/onde/blob/main/STRATEGY_DECISIONS.md),
-Onde Store is **not** published to Docker Hub or any public container registry. Customer
-images are delivered via:
+Per `STRATEGY_DECISIONS.md`, Onde Store is **not** published to Docker Hub or any public
+registry. Customer images are delivered via:
 
 - **Private container registry** (your private GitHub Container Registry org, AWS ECR
   private, GCP Artifact Registry, etc.) — preferred
-- **Signed `docker save` tar archives** delivered via signed S3 URLs — fallback for
-  customers whose environment can't pull from a registry
+- **Signed `docker save` tar archives** delivered with the SBOM + cosign signature
+  produced by `.github/workflows/build-store.yml` — fallback for air-gapped customers
 
 Image distribution coordinates are issued at pilot start as part of your commercial
-license agreement. Throughout this guide, we refer to the image as
-`<private-registry>/aryamind/onde-store:0.1.0` — substitute the coordinates from your
-delivery notes.
+license agreement. Throughout this guide the image is referenced as `onde-store:0.1.0`;
+override `image.repository` in your Helm values (or substitute the registry-qualified
+tag in `docker-compose.yml`) once your registry coordinates are known.
 
-## Phase 2 — Key generation
+### License key
 
-Each node has its own ECDSA P-256 signing key. The cluster has a shared identity key for
-membership.
+Onde Store refuses to start without a customer-issued license key. The key is a
+signed JWT (RS256, verified against the bundled Aryamind public key — see
+[`io.onde.store.license.LicenseVerifier`](../store-server/src/main/java/io/onde/store/license/LicenseVerifier.java)).
+The key is delivered out-of-band by Aryamind support
+(`support@onde.io`). Two ways to feed it to the node:
+
+| Method                                    | Where it lives                                |
+|-------------------------------------------|-----------------------------------------------|
+| `STORE_LICENSE_KEY` environment variable  | docker-compose `environment:`, Kubernetes secret, systemd `EnvironmentFile` |
+| `--license-key=<value>` CLI flag          | Wins over the env var if both are set         |
+
+A missing or expired key fails fast with exit code `2` *before* opening sockets or
+RocksDB column families (08.01 Phase 3).
+
+---
+
+## Phase 2 — Node identity and keys
+
+Each node has its own ECDSA P-256 keypair used to sign the events it produces. Two
+options are supported at v0.1.0:
+
+### Option A — File-backed key (default)
+
+The node loads its private key from `--key-file` (default `~/.onde/node.key`,
+encrypted PKCS#8 PEM). If the file does not exist on first boot, the node generates a
+fresh keypair and writes both `node.key` (encrypted) and `node.key.pub`.
+
+The encryption passphrase is read from the `ONDE_KEY_PASSPHRASE` environment variable
+(see [`io.onde.store.crypto.PassphraseProvider`](../store-server/src/main/java/io/onde/store/crypto/PassphraseProvider.java)).
+If the variable is unset and the process has a controlling TTY the user is prompted; in
+container deployments always supply the env var.
 
 ```bash
-# Per-node signing keys (run for each node)
-for node in store-node-1 store-node-2 store-node-3; do
-  mkdir -p keys/$node
-  openssl ecparam -name prime256v1 -genkey -noout -out keys/$node/signing.pem
-  openssl ec -in keys/$node/signing.pem -pubout -out keys/$node/signing.pub.pem
-  chmod 0400 keys/$node/signing.pem
-done
-
-# Cluster identity key
-mkdir -p keys/cluster
-openssl ecparam -name prime256v1 -genkey -noout -out keys/cluster/identity.pem
-openssl ec -in keys/cluster/identity.pem -pubout -out keys/cluster/identity.pub.pem
-chmod 0400 keys/cluster/identity.pem
+# Pre-generate a key (optional — the node will do this for you on first boot)
+mkdir -p ./keys/store-1
+ONDE_KEY_PASSPHRASE='choose-a-strong-passphrase' \
+  java -jar store-server.jar \
+    --data-dir=/tmp/keygen-only \
+    --key-file=./keys/store-1/node.key \
+    --port=0 &   # port 0 = ephemeral; kill once .pub appears
 ```
 
-**Distribution**:
+For Kubernetes, deliver the keys via `kubectl create secret generic onde-store-keys
+--from-file=./keys/`. For Docker Compose, mount the per-node keys directory read-only
+into the container.
 
-| File | Where it goes |
-|---|---|
-| `signing.pem` (per node) | **only** on its respective node, mode `0400`, owned by the `onde-store` UID |
-| `signing.pub.pem` (per node) | **all** nodes (each node knows other nodes' public keys) |
-| `identity.pem` | **all** nodes (cluster membership) |
-| `identity.pub.pem` | **all** nodes |
+### Option B — PKCS#11 hardware-backed key (recommended for production)
 
-For Kubernetes, deliver these via `kubectl create secret generic onde-store-keys
---from-file=keys/`. For Docker, mount the `keys/` directory read-only into the container.
+Wire the four PKCS#11 CLI flags to load the identity from an HSM (SoftHSM2 for dev,
+AWS CloudHSM / Thales / Utimaco for prod):
 
-Key rotation procedure: see [`docs/operations.md`](operations.md) §"Key rotation."
+```
+--pkcs11-library=/opt/cloudhsm/lib/libcloudhsm_pkcs11.so
+--pkcs11-slot=0
+--pkcs11-alias=onde-store-key
+--pkcs11-pin-env=HSM_PIN          # the env var name; the PIN is never on the command line
+```
+
+When `--pkcs11-library` is set, `--key-file` is ignored — the private scalar never
+leaves the HSM. See [`docs/pkcs11-setup.md`](pkcs11-setup.md) for the SoftHSM2 (dev)
+and AWS CloudHSM (prod) walkthroughs.
+
+### Inter-node mTLS trust
+
+Inter-node and client gRPC use mTLS (D46). Each node generates a self-signed X.509
+certificate at boot (`io.onde.store.crypto.NodeCertManager`) and the cluster
+establishes peer trust on first contact via the **Trust-On-First-Connect** policy
+(`TrustOnFirstConnectPolicy`, see
+[`store-server/.../crypto/`](../store-server/src/main/java/io/onde/store/crypto/)). The
+trust log is persisted under `<data-dir>/trust/`. **No external PKI is required at
+v0.1.0**; bring-your-own-CA support is post-v0.1.0.
+
+When `--tls=false` (the docker-compose default), nodes accept plaintext gRPC. Use that
+mode only for laptops and demos.
+
+---
 
 ## Phase 3 — Configuration
 
-Each node gets its own `store.yaml`. The only field that differs between nodes is
-`cluster.node_id`.
+There is **no `store.yaml` loader at v0.1.0**. All runtime config flows from CLI flags
+to `OndeNodeMain` and from environment variables consumed by the entrypoint
+([`deploy/docker/entrypoint.sh`](../deploy/docker/entrypoint.sh)). The Helm chart's
+`store.yaml` ConfigMap is forward-compatible scaffolding for the loader landing in a
+later prompt; today only the Helm `values.yaml` knobs that map to env vars take effect.
 
-```yaml
-# /etc/onde-store/config/store.yaml on each node
+### CLI flags accepted by `OndeNodeMain`
 
-cluster:
-  # Same on all nodes.
-  name: "production-eu-prod"
+| Flag                       | Default                       | Notes |
+|----------------------------|-------------------------------|-------|
+| `--port=<int>`             | `7000`                        | TCP port for gRPC client + replication. `0` = auto-assign (test only). |
+| `--data-dir=<path>`        | **required**                  | Segment + CAS root. Entrypoint defaults to `/var/onde` via `ONDE_STORE_DATA_DIR`. |
+| `--node-id=<string>`       | `node-0`                      | Heartbeat / replication identity. **Must be unique per node.** |
+| `--producer-id=<string>`   | `default`                     | Single-producer name (multi-producer routing post-v0.1.0). |
+| `--shard-id=<int>`         | `0`                           | Shard within `--producer-id`. |
+| `--key-file=<path>`        | `$HOME/.onde/node.key`        | Encrypted PKCS#8 PEM; created on first boot if absent. |
+| `--tls=<bool>`             | `false`                       | `true` enables mTLS (production). Entrypoint defaults to `true`. |
+| `--license-key=<value>`    | (env var)                     | Wins over `STORE_LICENSE_KEY`. Avoid passing on the CLI in production. |
+| `--pkcs11-library=<path>`  | unset                         | Opt into HSM-backed signing. Mutually exclusive with `--key-file`. |
+| `--pkcs11-slot=<int>`      | `0`                           | Slot id within the PKCS#11 library. |
+| `--pkcs11-alias=<string>`  | required with `--pkcs11-library` | `CKA_LABEL` of the private key on the token. |
+| `--pkcs11-pin-env=<name>`  | `ONDE_PKCS11_PIN`             | Env var name holding the user PIN. The PIN itself never appears on the CLI. |
 
-  # DIFFERENT per node — must match the directory layout used at key generation.
-  node_id: "store-node-1"
+The full source of truth is the Javadoc on
+[`OndeNodeMain`](../store-server/src/main/java/io/onde/store/OndeNodeMain.java).
 
-  identity_key_path: "/etc/onde-store/keys/cluster/identity.pem"
+### Environment variables consumed by the Docker entrypoint
 
-  peers:
-    - "store-node-1.internal:7000"
-    - "store-node-2.internal:7000"
-    - "store-node-3.internal:7000"
+| Variable                  | Default       | Mapped flag             |
+|---------------------------|---------------|-------------------------|
+| `STORE_LICENSE_KEY`       | (none — fatal)| `--license-key=`        |
+| `ONDE_STORE_DATA_DIR`     | `/var/onde`   | `--data-dir=`           |
+| `ONDE_STORE_PORT`         | `7000`        | `--port=`               |
+| `ONDE_STORE_NODE_ID`      | `node-0`      | `--node-id=`            |
+| `ONDE_STORE_PRODUCER_ID`  | `default`     | `--producer-id=`        |
+| `ONDE_STORE_SHARD_ID`     | `0`           | `--shard-id=`           |
+| `ONDE_STORE_TLS`          | `true`        | `--tls=`                |
+| `ONDE_KEY_PASSPHRASE`     | (prompted)    | passphrase for `--key-file` |
+| `ONDE_PKCS11_PIN`         | (none)        | resolved when `--pkcs11-pin-env=ONDE_PKCS11_PIN` |
 
-  replication:
-    # Recommended: sync. Async is for non-MVP throughput-priority deployments.
-    mode: sync
-    # Writes ack after this many of 3 nodes confirm. 2-of-3 tolerates one node loss.
-    min_replicas_for_ack: 2
+### Config knobs surfaced through code, not flags (v0.1.0)
 
-  phi_accrual:
-    threshold: 8.0
-    grace_period_ms: 5000
+The following defaults are baked into `OndeNodeServerConfig` and require a code-level
+override (or wait for the YAML loader). They are listed here so operators know what's
+in effect, not because they need to change them:
 
-identity:
-  signing_key_path: "/etc/onde-store/keys/signing.pem"
-  signing_key_passphrase_env: STORE_SIGNING_PASSPHRASE
+| Field (record component)         | Default                                | Source |
+|----------------------------------|----------------------------------------|--------|
+| `segmentSize`                    | `ProducerContext.DEFAULT_SEGMENT_SIZE` | `OndeNodeMain` |
+| `segmentMaxBytes`                | `134_217_728` (128 MiB)                | D43.1 / D43.2 |
+| `segmentRotationUtcHour`         | `0` (UTC midnight)                     | D43.1 / D43.2 |
+| `timeAnchoring.enabled`          | `true`                                 | D50.7 / 09.07.1.2 |
+| `timeAnchoring.endpoints`        | FreeTSA primary + DigiCert fallback    | `OndeNodeServerConfig.defaultBundledTimeAnchoring()` |
+| `timeAnchoring.cadence`          | `Duration.ofHours(24)`                 | D50.7 |
+| `timeAnchoring.redundancy`       | `1`                                    | D50.7 |
+| `tlsConfig` (when `--tls=true`)  | `TlsConfig.builder("default-cluster")` | D46 |
 
-  # D52 / 09.16 — alternative: opt into PKCS#11 hardware-backed signing.
-  # The signing key never leaves the HSM; signature bytes are byte-identical
-  # to the software path so verifiers see no difference. At v0.1.0 the Store
-  # accepts the four PKCS#11 flags directly on the OndeNodeMain command line
-  # (--pkcs11-library / --pkcs11-slot / --pkcs11-alias / --pkcs11-pin-env);
-  # the YAML stanza below documents the intended v0.1.1 form for symmetry
-  # with the Witness server (which already accepts the YAML form). For
-  # v0.1.0 deployments, prefer the CLI flags — see docs/pkcs11-setup.md for
-  # the SoftHSM2 (dev) and AWS CloudHSM (prod) walkthroughs.
-  #
-  # signing:
-  #   type: pkcs11
-  #   pkcs11:
-  #     library: /opt/cloudhsm/lib/libcloudhsm_pkcs11.so
-  #     slot: 0
-  #     pin_env: HSM_PIN              # never inline in YAML
-  #     key_alias: onde-store-key
+> **Why no YAML loader yet?** v0.1.0 ships the smallest viable surface. The 08.01
+> private-delivery work proved the binary boots from CLI flags + env vars; the YAML
+> loader (and the richer config schema the original 08.02 prompt template anticipated
+> — `cluster.peers`, `replication.mode`, `phi_accrual.threshold`, `rocksdb.*`,
+> `chronicle.*`, `client_auth: REQUIRED`, etc.) lands once the operator-facing surface
+> stabilises. Operators who need those knobs today should contact support.
 
-storage:
-  data_dir: "/var/lib/onde-store/data"
-  wal_dir: "/var/lib/onde-store/wal"
+---
 
-  rocksdb:
-    block_cache_size_mb: 1024
-    write_buffer_size_mb: 64
-    max_open_files: 5000
+## Phase 4 — Docker Compose (single-host, dev / pilot)
 
-  chronicle:
-    queue_dir: "/var/lib/onde-store/queues"
-    rotation: HOURLY
+The shipped artifact [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) brings
+up a 3-node cluster on a single Linux host. Convenient for laptops, demos, and pilot
+kick-offs. **Not for production** — all three "nodes" share one disk failure domain
+and contend for the same CPU/RAM.
 
-server:
-  grpc:
-    bind_address: "0.0.0.0:50051"
-    tls_enabled: true
-    tls_cert_path: "/etc/onde-store/certs/server.pem"
-    tls_key_path: "/etc/onde-store/certs/server.key.pem"
-    client_auth: REQUIRED   # mutual TLS
-
-observability:
-  logging:
-    level: INFO
-    format: json
-    output: stdout
-  metrics:
-    enabled: true
-    bind_address: "0.0.0.0:9090"
-    path: "/metrics"
-  health:
-    enabled: true
-    bind_address: "0.0.0.0:9091"
+```
+docker load -i onde-store-0.1.0.tar.gz
+export STORE_LICENSE_KEY="$(cat license-key.jwt)"
+docker compose -f deploy/docker-compose.yml up -d
+docker compose -f deploy/docker-compose.yml logs -f
 ```
 
-**Why these defaults:** `sync` replication with a 2-of-3 quorum tolerates the loss of any
-single node without write-availability impact and provides cryptographic durability proof
-once an ack is returned. `phi_accrual.threshold: 8.0` matches our internal phi-accrual
-testing — lower thresholds mark transient network blips as failures and trigger
-unnecessary failovers; higher thresholds delay legitimate failure detection.
+Each node persists `/var/onde` to a named docker volume (`store-1-data`,
+`store-2-data`, `store-3-data`). gRPC ports `7001..7003` are exposed on the host;
+metrics ports `9091..9093` are reserved (no listener at v0.1.0 — see Phase 1).
 
-## Phase 4 — Docker single-host test deployment
-
-For testing the deployment procedure on one host before committing to production
-infrastructure. **Not for production.**
-
-```yaml
-# docker-compose.yml
-version: "3.8"
-
-services:
-  store-node-1:
-    image: <private-registry>/aryamind/onde-store:0.1.0
-    container_name: store-node-1
-    volumes:
-      - ./config/node-1.yaml:/etc/onde-store/config/store.yaml:ro
-      - ./keys/store-node-1:/etc/onde-store/keys:ro
-      - store-data-1:/var/lib/onde-store
-    environment:
-      - STORE_SIGNING_PASSPHRASE
-    networks:
-      - onde-cluster
-    ports:
-      - "50051:50051"
-      - "9090:9090"
-
-  store-node-2:
-    image: <private-registry>/aryamind/onde-store:0.1.0
-    container_name: store-node-2
-    volumes:
-      - ./config/node-2.yaml:/etc/onde-store/config/store.yaml:ro
-      - ./keys/store-node-2:/etc/onde-store/keys:ro
-      - store-data-2:/var/lib/onde-store
-    environment:
-      - STORE_SIGNING_PASSPHRASE
-    networks:
-      - onde-cluster
-    ports:
-      - "50052:50051"
-      - "9092:9090"
-
-  store-node-3:
-    image: <private-registry>/aryamind/onde-store:0.1.0
-    container_name: store-node-3
-    volumes:
-      - ./config/node-3.yaml:/etc/onde-store/config/store.yaml:ro
-      - ./keys/store-node-3:/etc/onde-store/keys:ro
-      - store-data-3:/var/lib/onde-store
-    environment:
-      - STORE_SIGNING_PASSPHRASE
-    networks:
-      - onde-cluster
-    ports:
-      - "50053:50051"
-      - "9093:9090"
-
-volumes:
-  store-data-1:
-  store-data-2:
-  store-data-3:
-
-networks:
-  onde-cluster:
-    driver: bridge
-```
+The compose file sets `ONDE_STORE_TLS: "false"` for laptop convenience. Add
+`ONDE_KEY_PASSPHRASE` to each service's `environment:` block (or use a `.env` file
+referenced via `env_file:`) before flipping TLS on.
 
 Single-host limitations:
 
-- All three "nodes" share one disk's failure domain — a disk failure takes the whole
+- All three nodes share one disk's failure domain — a disk failure takes the whole
   cluster down. Fine for testing config; not production.
 - Network is a Docker bridge; latency profile differs from cross-host.
 - Resource competition between nodes — under load they contend for the same CPU/RAM.
 
-Production must use 3 separate hosts with different failure domains.
+> **Production note** — `docker-compose` is not a multi-machine orchestrator. Use the
+> Helm chart or the systemd unit for multi-host clusters.
 
-## Phase 5 — Kubernetes production deployment
+---
 
-```yaml
-# onde-store.statefulset.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: onde-store
-spec:
-  serviceName: onde-store-headless
-  replicas: 3
-  selector:
-    matchLabels:
-      app: onde-store
-  template:
-    metadata:
-      labels:
-        app: onde-store
-    spec:
-      affinity:
-        # Prevent two replicas from landing on the same node.
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app: onde-store
-              topologyKey: kubernetes.io/hostname
-      containers:
-        - name: onde-store
-          image: <private-registry>/aryamind/onde-store:0.1.0
-          ports:
-            - { containerPort: 50051, name: grpc }
-            - { containerPort: 7000,  name: gossip }
-            - { containerPort: 9090,  name: metrics }
-            - { containerPort: 9091,  name: health }
-          envFrom:
-            - secretRef:
-                name: onde-store-env   # holds STORE_SIGNING_PASSPHRASE
-          volumeMounts:
-            - { name: data,   mountPath: /var/lib/onde-store }
-            - { name: config, mountPath: /etc/onde-store/config, readOnly: true }
-            - { name: keys,   mountPath: /etc/onde-store/keys,   readOnly: true }
-          resources:
-            requests: { memory: 4Gi, cpu: 1000m }
-            limits:   { memory: 8Gi, cpu: 2000m }
-          livenessProbe:
-            httpGet: { path: /livez,  port: 9091 }
-            initialDelaySeconds: 30
-            periodSeconds: 10
-          readinessProbe:
-            httpGet: { path: /readyz, port: 9091 }
-            initialDelaySeconds: 60
-            periodSeconds: 5
-      volumes:
-        - name: config
-          configMap:
-            name: onde-store-config
-        - name: keys
-          secret:
-            secretName: onde-store-keys
-  volumeClaimTemplates:
-    - metadata:
-        name: data
-      spec:
-        accessModes: [ReadWriteOnce]
-        storageClassName: fast-ssd
-        resources:
-          requests:
-            storage: 100Gi
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: onde-store-headless
-spec:
-  clusterIP: None
-  selector: { app: onde-store }
-  ports:
-    - { port: 50051, name: grpc }
-    - { port: 7000,  name: gossip }
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: onde-store
-spec:
-  selector: { app: onde-store }
-  ports:
-    - { port: 50051, name: grpc }
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: onde-store-pdb
-spec:
-  minAvailable: 2
-  selector:
-    matchLabels:
-      app: onde-store
+## Phase 5 — Kubernetes (Helm chart)
+
+The shipped chart at [`deploy/helm/onde-store/`](../deploy/helm/onde-store/) is the
+minimal v0.1.0 surface: a `Deployment`, a headless `Service`, and a forward-compatible
+`ConfigMap`. Ingress, HPA, PDB, and the StatefulSet conversion are deliberately
+deferred — they land once the operator-driven Kubernetes spec stabilises.
+
+```bash
+# 1. Pre-create the license-key secret
+kubectl create secret generic onde-store-license \
+  --namespace onde --create-namespace \
+  --from-literal=license-key="$(cat license-key.jwt)"
+
+# 2. Pre-load the image into every node (or push to your private registry and override
+#    image.repository in your values override)
+docker load -i onde-store-0.1.0.tar.gz
+
+# 3. Install
+helm install onde-store deploy/helm/onde-store \
+  --namespace onde \
+  --set image.tag=0.1.0
 ```
 
-**Why StatefulSet not Deployment:** Onde Store nodes have stable identities tied to their
-signing keys. A Deployment would assign new pod names (and therefore new identities) on
-restart, breaking cluster membership. StatefulSet's `metadata.name` of
-`onde-store-{0,1,2}` is stable across restarts.
+The most-tuned values (full list in
+[`values.yaml`](../deploy/helm/onde-store/values.yaml)):
 
-**Why podAntiAffinity:** the cluster tolerates losing one node; if two replicas land on
-the same Kubernetes node and that node fails, you lose two of three replicas
-simultaneously. The anti-affinity rule prevents it.
+| Key                       | Default               | Notes                                              |
+|---------------------------|-----------------------|----------------------------------------------------|
+| `replicaCount`            | `3`                   | Smallest production-recommended size               |
+| `image.repository`        | `onde-store`          | Override to your private registry                  |
+| `licenseKeySecret.name`   | `onde-store-license`  | Secret holding the customer JWT                    |
+| `licenseKeySecret.key`    | `license-key`         | Key within that secret                             |
+| `tls.enabled`             | `true`                | mTLS on inter-node + client gRPC                   |
+| `persistence.size`        | `100Gi`               | Per-pod PVC size                                   |
+| `telemetry.enabled`       | `false`               | Default-disabled per 08.01 Phase 6                 |
+| `resources.requests.cpu`  | `1`                   | Sized for ~10k events/sec pilot                    |
+| `resources.limits.memory` | `4Gi`                 | Raise to `8Gi` if you see `OOMKilled`              |
 
-**Why PodDisruptionBudget:** during cluster maintenance (kubectl drain, cluster upgrade),
-Kubernetes won't evict pods if doing so would drop below `minAvailable`. With
-`minAvailable: 2` on a 3-replica StatefulSet, an operator can drain one node at a time
-without breaking quorum.
+### Anti-affinity and PDB (operator overrides)
 
-**Storage class `fast-ssd`:** define this in your cluster ahead of time — Onde Store's
-write performance is bounded by disk latency. Using a slow `standard` storage class will
-multiply replication latency.
+The shipped chart's `Deployment` does **not** include pod anti-affinity by default —
+operators are expected to add it via `--set affinity=...` or a values override. Sample:
 
-## Phase 6 — Validation
+```yaml
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: onde-store
+        topologyKey: kubernetes.io/hostname
+```
 
-After deployment, run these checks **in order**. Each check builds on the previous one;
-stop at the first failure and consult the troubleshooting section.
+The same applies to `PodDisruptionBudget` — add one with `minAvailable: 2` so
+`kubectl drain` cannot evict a quorum-breaking number of pods at once. Both land as
+chart defaults in a future release.
 
-### 1. All nodes Ready
+> **Why Deployment, not StatefulSet?** v0.1.0 keeps the chart minimal; node identity
+> is currently derived from the Pod name via the downward API
+> (`ONDE_STORE_NODE_ID = metadata.name`) and the in-pod key file is recreated from the
+> mounted secret on each boot. The StatefulSet conversion (with stable
+> per-pod PVCs and ordinal-based identities) lands once the operator-driven Kubernetes
+> spec stabilises. Customers running multi-AZ today should add the anti-affinity rule
+> above to ensure pods land on different nodes.
+
+---
+
+## Phase 6 — Bare-metal (systemd)
+
+The shipped unit file [`deploy/systemd/onde-store.service`](../deploy/systemd/onde-store.service)
+runs one Store node per host. Replicate the file (and its `EnvironmentFile`) on each of
+your three hosts.
+
+```bash
+# Per host
+sudo install -m 0644 deploy/systemd/onde-store.service \
+  /etc/systemd/system/onde-store.service
+sudo install -d -o onde -g onde /var/onde
+sudo install -d -o onde -g onde /opt/onde-store
+sudo install -m 0644 store-server-0.1.0.jar /opt/onde-store/
+sudo install -d -o onde -g onde /opt/onde-store/lib && \
+  sudo cp -r lib/* /opt/onde-store/lib/
+
+# /etc/onde-store/onde-store.env  (mode 0640, owned by onde:onde)
+cat <<'EOF' | sudo install -m 0640 -o onde -g onde /dev/stdin /etc/onde-store/onde-store.env
+STORE_LICENSE_KEY=<paste customer-issued JWT here>
+ONDE_STORE_NODE_ID=store-1
+ONDE_STORE_PORT=7000
+ONDE_STORE_TLS=true
+ONDE_KEY_PASSPHRASE=<choose a strong passphrase>
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now onde-store.service
+journalctl -u onde-store.service -f
+```
+
+Hardening defaults baked into the unit (`NoNewPrivileges`, `ProtectSystem=strict`,
+`PrivateTmp`, `ProtectKernelTunables`, etc.) should not be relaxed without operator
+review — Store handles customer cryptographic material, so the ambient capability
+surface is locked down.
+
+---
+
+## Phase 7 — Validation
+
+Run these checks **in order** after the cluster boots. Each builds on the previous;
+stop at the first failure and consult Phase 9.
+
+### 1. Process is up and license verified
+
+Every node logs the following at startup:
+
+```
+[license] verified: customer=<id>, tier=<tier>, expires_at=<RFC3339>
+[telemetry] disabled (opt-in via store.yaml, see 08.02 deploy guide).
+[onde] node store-1 listening on :7000 (data=/var/onde, producer=default/0)
+```
+
+The `[license] verified` line is the canonical proof the binary cleared the gate.
+Absence of these lines (or a `FATAL: ...` line above them) means the node bailed —
+exit code `2` indicates license failure.
 
 ```bash
 # Kubernetes
-kubectl get pods -l app=onde-store
+kubectl -n onde get pods -l app.kubernetes.io/name=onde-store
+kubectl -n onde logs -l app.kubernetes.io/name=onde-store --tail=20
 
-# Expected: 3 pods, all 1/1 Ready, status Running
+# Docker Compose
+docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs --tail=20
 
-# Docker
-docker compose ps
-
-# Expected: 3 containers, all Up
+# systemd
+systemctl status onde-store.service
+journalctl -u onde-store.service -n 20
 ```
 
-### 2. Each node's metrics endpoint responds
+Expected: 3 pods/containers/units running, each with a `[license] verified` line.
+
+### 2. gRPC port answers
 
 ```bash
 for n in 1 2 3; do
-  echo "--- store-node-$n ---"
-  curl -sf "http://store-node-$n.internal:9090/metrics" | head -5
+  echo "--- store-$n ---"
+  nc -vz store-$n.internal 7000   # or the per-host published port for compose
 done
 ```
 
-Each node should return Prometheus-format metrics. A 4xx/5xx or connection refusal means
-the node is up but its observability stack didn't initialise — check logs.
+A `succeeded` response confirms the gRPC server is bound. Connection refusal means
+the process crashed after the license check (most likely a key-file or data-dir
+permission problem — check the logs).
 
-### 3. Cluster membership is correct
+### 3. mTLS handshake (only if `--tls=true`)
 
 ```bash
-curl -sf "http://store-node-1.internal:9091/cluster-status" | jq .
+openssl s_client -connect store-1.internal:7000 -showcerts </dev/null 2>&1 | \
+  openssl x509 -noout -subject -issuer -dates
 ```
 
-Expected output: 3 nodes listed, all `state: LIVE`. Any node showing `state: SUSPECTED`
-or `state: DEAD` indicates a gossip / network problem — verify port 7000 connectivity
-between nodes.
+Expected: a self-signed certificate issued by the node itself (subject == issuer ==
+`CN=onde-node-<short-fingerprint>`), valid for the chart-default lifetime. The first
+three connections from peer nodes record the certificate in the local trust log via
+the Trust-On-First-Connect policy.
 
 ### 4. Write a test event from the SDK
 
 ```java
 OndeClient client = OndeClient.builder()
     .clusterEndpoints(List.of(
-        "store-node-1.internal:50051",
-        "store-node-2.internal:50051",
-        "store-node-3.internal:50051"))
-    .tlsConfig(/* mutual TLS */)
+        "store-1.internal:7000",
+        "store-2.internal:7000",
+        "store-3.internal:7000"))
+    .tlsConfig(/* mTLS context built from your chosen trust store */)
     .build();
 
 OndeEvent event = client.producer("test-validation")
@@ -462,97 +475,112 @@ OndeEvent event = client.producer("test-validation")
 System.out.println("Wrote: " + event.hash());
 ```
 
-The `send()` call must complete within the configured timeout. If it hangs, sync
-replication is failing — check the replication-lag metric on each node.
+`send()` must complete within the configured timeout. If it hangs, sync replication is
+failing — inspect the active-set metrics on each node (next step).
 
-### 5. Tolerate one-node loss
+### 5. Cluster active-set metrics
+
+The metrics live in the in-process `MeterRegistry`; export them via your own scraper
+or, for a quick check, attach `jconsole` / `jcmd` to read the gauges directly:
+
+| Metric                             | Healthy steady state |
+|------------------------------------|----------------------|
+| `onde.cluster.active_set_size`     | `3`                  |
+| `onde.cluster.healthy_backup_count`| `2` on the leader    |
+| `onde.cluster.fenced_nodes_count`  | `0`                  |
+| `onde.cluster.replication_streams` | `2` on the leader    |
+| `onde.node.health_mode`            | `0` (healthy)        |
+
+The full metrics catalog is in [`docs/observability/metrics.md`](observability/metrics.md).
+
+### 6. Tolerate one-node loss
 
 ```bash
-# Stop node 2
-kubectl delete pod onde-store-1   # in Kubernetes; index is 0-based
+kubectl -n onde delete pod onde-store-1                   # Kubernetes
 # OR
-docker compose stop store-node-2
-
-# Re-run the SDK write — it must succeed (quorum is 2-of-3, one node down is tolerable)
-```
-
-### 6. Recovery on rejoin
-
-```bash
-# Restart node 2; observe it catches up
-kubectl rollout restart statefulset/onde-store
+docker compose -f deploy/docker-compose.yml stop onde-store-2   # Docker
 # OR
-docker compose start store-node-2
-
-# Check replication-lag metric — should briefly spike then settle
-curl -sf "http://store-node-2.internal:9090/metrics" | grep replication_lag
+sudo systemctl stop onde-store.service                    # systemd (on one host)
 ```
 
-### 7. Replication metrics within bounds
+Re-run the SDK write — it must succeed (the cluster tolerates one-node loss). The
+remaining two nodes will fence the absent one and continue serving writes.
 
-After the cluster has been running for 10+ minutes:
+### 7. Recovery on rejoin
 
-```bash
-for n in 1 2 3; do
-  echo "--- store-node-$n ---"
-  curl -sf "http://store-node-$n.internal:9090/metrics" | \
-    grep -E "(replication_lag|active_set_size|phi_value)"
-done
-```
+Restart the stopped node. Expected:
 
-Expected:
+- `onde.cluster.active_set_size` returns to `3` within a few seconds
+- `onde.cluster.fenced_nodes_count` returns to `0`
+- The rejoined node catches up via streaming replication; segment files appear under
+  its `/var/onde`
 
-- `replication_lag` < 100 ms p99 in steady state
-- `active_set_size` = 3 on the leader
-- `phi_value` for each peer < 5.0 in steady state
+---
 
-## Phase 7 — Client connection
+## Phase 8 — Client connection
 
 Customer applications connect using the SDK:
 
 ```java
 OndeClient client = OndeClient.builder()
     .clusterEndpoints(List.of(
-        "store-node-1.internal:50051",
-        "store-node-2.internal:50051",
-        "store-node-3.internal:50051"))
-    .tlsConfig(/* mutual TLS config */)
+        "store-1.internal:7000",
+        "store-2.internal:7000",
+        "store-3.internal:7000"))
+    .tlsConfig(/* mTLS context */)
     .build();
 ```
 
 Client behaviour:
 
 - Connects to any node; gets routed to the active leader for writes
-- Automatic failover if connected node becomes unreachable
-- Sync writes wait for replication acknowledgement from the configured quorum
-- Reads served from the connected node by default; configurable for
-  read-after-write consistency (`ReadConsistency.STRONG` forces leader-side reads)
+- Automatic failover if the connected node becomes unreachable
+- Sync writes wait for replication acknowledgement from the active set
+- Reads served from the connected node by default
 
-For pre-MVP details on the SDK contract see
-[`onde-sdk-java/README.md`](https://github.com/aryamind-tech/onde-sdk-java/blob/main/README.md).
+For SDK API contracts see the `onde-sdk-java` README and
+[`docs/api-classification-FINAL.md`](api-classification-FINAL.md).
 
-## Phase 8 — Common deployment failures
+### Telemetry opt-in
 
-| Symptom                                          | Likely cause                                           | Resolution |
-|--------------------------------------------------|--------------------------------------------------------|------------|
-| Cluster won't form (nodes report each other DEAD)| Gossip port 7000 blocked between nodes                 | Confirm firewall / security-group rules; `nc -vz <peer>:7000` from each node |
-| Replication lag growing without bound            | Network latency to one node, or that node's disk slow | Check inter-node ping; check disk-write metrics on the lagging node |
-| RocksDB compaction stalling                      | Disk full or `block_cache_size_mb` too small           | Free disk; raise block cache; consider rotating older segments to S3 |
-| TLS handshake failures                           | Cert/key mismatch, expired certs, or wrong CA chain    | Verify with `openssl s_client -connect <node>:50051`; rotate if expired |
-| `OOMKilled` in Kubernetes                        | Memory limit too low for sustained workload            | Raise `resources.limits.memory` to 8 GiB or higher |
-| Cluster keeps electing new leader                | `phi_accrual.threshold` too low; or genuine instability | Raise threshold to 9-10 if network is normally jittery; investigate node health if not |
-| Writes succeed locally but never replicate       | Async-replication mode silently configured             | Confirm `cluster.replication.mode: sync` in every node's config |
-| `signing_key_passphrase_env` set but key unencrypted | Mismatch between key and passphrase env var          | Either remove the env-var ref or re-encrypt the key with the passphrase |
+Telemetry is **off by default** (08.01 Phase 6). To opt in (recommended for licensed
+customers — it powers the deployment-scale audit Aryamind needs for renewal):
+
+- Helm: `--set telemetry.enabled=true`
+- Other paths: post-v0.1.0 (the runtime currently always boots with telemetry off
+  pending the YAML loader; the `[telemetry] disabled (opt-in via store.yaml...)` log
+  line is your confirmation).
+
+---
+
+## Phase 9 — Common deployment failures
+
+| Symptom                                          | Likely cause                                                  | Resolution |
+|--------------------------------------------------|---------------------------------------------------------------|------------|
+| Process exits with code `2` immediately          | Missing / malformed / expired `STORE_LICENSE_KEY`             | Inspect the `FATAL: ...` log line; contact `support@onde.io` for a replacement. |
+| `IllegalArgumentException: --data-dir is required` | Entrypoint env var unset and CLI flag not provided           | Set `ONDE_STORE_DATA_DIR` or pass `--data-dir=/var/onde` explicitly. |
+| Process exits asking for a passphrase            | `ONDE_KEY_PASSPHRASE` unset and no controlling TTY            | Set the env var in the orchestrator's secret store before launch. |
+| Cluster peers can't see each other               | Inter-node port `7000` blocked by a security group / firewall | `nc -vz <peer>:7000` from each node; open the port; recheck `onde.cluster.active_set_size`. |
+| mTLS handshake fails between nodes               | Trust log out of sync (e.g. one node was reinstalled)         | Delete `<data-dir>/trust/` on the affected node and let TOFC re-establish trust. |
+| Replication lag growing without bound            | Slow disk on one node, or sustained network latency           | Check disk write latency on the lagging node; check the `onde_replication_lag_seconds` metric (see `deploy/observability/prometheus-rules.yaml`). |
+| `OOMKilled` in Kubernetes                        | `resources.limits.memory` too low for sustained workload      | Raise to `8Gi` or higher in your values override. |
+| RocksDB compaction stalling                      | Disk full (`OndeStoreDiskUsageCritical` alert fires at 95%)   | Free disk; expand the PVC; segment rotation lives in 12-08.03 (operations runbook). |
+| Node never becomes leader; logs show clock skew  | NTP not running, or out of sync with peers                    | Verify `chronyc tracking` shows offset < 100 ms; restart `chronyd`. |
+| TSA requests fail at boot                        | Egress to `freetsa.org` / `timestamp.digicert.com` blocked    | Allow HTTPS egress to those hosts, or override the bundled TSA list (post-v0.1.0). |
 
 For each, the operations runbook ([`docs/operations.md`](operations.md)) carries the
 detailed incident-response procedures.
 
+---
+
 ## See also
 
+- [`deploy/README.md`](../deploy/README.md) — artifact inventory + quick-start commands
 - [`docs/operations.md`](operations.md) — day-2 operations runbook (incidents, restarts,
   rebuilds, key rotation)
-- [`docs/observability.md`](observability.md) — metrics catalog, dashboards, alert rules
-- [`docs/configuration-reference.md`](configuration-reference.md) — every YAML field
-  accepted by Onde Store (post-08.04 deliverable)
-- [Onde meta-repo](https://github.com/aryamind-tech/onde) — technical specification +
-  cross-cutting documentation
+- [`docs/observability/metrics.md`](observability/metrics.md) — actual metrics emitted
+  by `0.1.0`
+- [`docs/pkcs11-setup.md`](pkcs11-setup.md) — SoftHSM2 (dev) and AWS CloudHSM (prod)
+  walkthroughs for hardware-backed signing
+- [`deploy/observability/prometheus-rules.yaml`](../deploy/observability/prometheus-rules.yaml)
+  — sample alert rules
