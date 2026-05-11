@@ -4,11 +4,32 @@
 # a one-click resolution path. Adjust thresholds per your environment; the
 # defaults below match the deployment-guide-recommended config.
 #
-# All metric names below match what Onde Store actually emits at 0.1.0-SNAPSHOT
-# (audited 2026-05-08; see metrics.md for the full catalog).
+# ─── v0.1.0 prerequisite — read this before deploying these rules ──────────
+#
+# At v0.1.0 Onde Store does NOT ship a Prometheus HTTP scrape endpoint. The
+# metrics live in an in-process Micrometer SimpleMeterRegistry. To consume
+# these rules, the operator must FIRST wire a Prometheus exporter on top of
+# the existing meterRegistry — see the "Wiring an external scrape endpoint"
+# section of metrics.md. Without that step every PromQL query below returns
+# `no data`.
+#
+# Once wired:
+#   * Prometheus translates Micrometer dotted names to underscored names
+#     (e.g. `onde.disk.usage_ratio` → `onde_disk_usage_ratio`). The PromQL
+#     below uses the underscored form.
+#   * Several rules reference metrics that are NOT registered by the default
+#     wiring at v0.1.0 — they require the operator to invoke the relevant
+#     `registerMetrics(...)` helper documented in metrics.md. Those rules
+#     are tagged with `requires_optin: "true"` so an operator can grep them
+#     out if they have not wired the helper yet.
+#
+# Audited against `0.1.0-SNAPSHOT` of `io.onde:store-server` on 2026-05-09.
 
 groups:
-  - name: onde-store-critical
+  - name: onde-store-critical-default-wiring
+    # These rules reference metrics that are auto-wired into the bundled
+    # meterRegistry on every node — no opt-in required. Safe to deploy
+    # immediately after exporter wiring.
     rules:
       - alert: OndeStoreNodeDown
         expr: up{job="onde-store"} == 0
@@ -20,68 +41,61 @@ groups:
           description: "Node has been unreachable from Prometheus for 2 minutes."
           runbook: "operations.md#4-replacing-a-failed-node"
 
-      - alert: OndeStoreClusterDegraded
-        expr: onde_cluster_active_set_size < 3
-        for: 5m
+      - alert: OndeStoreDiskBlocked
+        # onde.disk.status == 2 (BLOCKED) — DiskSpaceGuard refuses writes.
+        # Auto-wired on backups via DiskSpaceGuard.registerMetrics(); on the
+        # primary this requires operator wiring (`OndeNodeServer` does not
+        # auto-register disk metrics today — see metrics.md "Auto-wired
+        # metrics" tables for the asymmetry).
+        expr: onde_disk_status == 2
+        for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "Cluster operating with fewer than 3 nodes"
-          description: "active_set_size={{ $value }} on {{ $labels.node_id }}. Expected 3 in production. Brief drops during fencing are normal; sustained < 3 indicates a node loss."
-          runbook: "operations.md#7-incident--cluster-wont-form"
+          summary: "Disk BLOCKED on {{ $labels.node_id }} — writes refused"
+          description: "DiskSpaceGuard has flipped to BLOCKED. New writes are being rejected to protect data integrity."
+          runbook: "operations.md#9-incident--disk-filling-up"
 
-      - alert: OndeStoreReplicationStreamFailure
+      - alert: OndeStoreNodeFailedHealthMode
+        # onde.node.health_mode: 0=OPERATIONAL, 1=READ_ONLY, 2=FAILED.
+        # Auto-wired on backups; opt-in on primary today.
+        expr: onde_node_health_mode >= 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ $labels.node_id }} in non-OPERATIONAL health mode"
+          description: "health_mode={{ $value }} (0=OPERATIONAL, 1=READ_ONLY, 2=FAILED). Likely chain corruption or unrecoverable startup."
+          runbook: "operations.md#4-replacing-a-failed-node"
+
+      - alert: OndeStoreReplicationHashMismatch
+        # onde.replication.hash_mismatch.count is registered on every backup
+        # by BackupNodeServer.start(). On the primary side, no equivalent
+        # exists today — backups are the canonical detector.
         expr: increase(onde_replication_hash_mismatch_count[5m]) > 0
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "Replication chain divergence detected on {{ $labels.node_id }}"
-          description: "Leader's hash did not match follower's expected predecessor — chain integrity at risk."
+          description: "Wire-stamped hash did not match recomputed preimage hash. Network corruption or malicious producer suspected."
           runbook: "operations.md#11-incident--network-partition--split-brain"
 
-      - alert: OndeStorePhiAccrualPeerFailing
-        expr: onde_replication_phi > 8
-        for: 30s
-        labels:
-          severity: critical
-        annotations:
-          summary: "Phi-accrual {{ $value }} for peer {{ $labels.peer_node_id }} from {{ $labels.node_id }}"
-          description: "Phi exceeds threshold; failure detector will mark peer as DEAD if sustained."
-          runbook: "operations.md#7-incident--cluster-wont-form"
-
-      - alert: OndeStoreEtcdUnreachable
-        expr: onde_coordination_etcd_reachable == 0
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "etcd unreachable from {{ $labels.node_id }}"
-          description: "Coordination plane is down; leader election and active-set updates will stall."
-          runbook: "operations.md#7-incident--cluster-wont-form"
-
-      - alert: OndeStoreDiskHardLimit
-        expr: onde_disk_status == 2
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Disk at HARD_LIMIT on {{ $labels.node_id }} — writes refused"
-          description: "DiskSpaceGuard has flipped to HARD_LIMIT. New writes are being rejected to protect data integrity."
-          runbook: "operations.md#9-incident--disk-filling-up"
-
-  - name: onde-store-warning
-    rules:
-      - alert: OndeStoreDegradedPendingGrowing
-        expr: onde_replication_degraded_pending > 0
+      - alert: OndeStoreActiveSetMetadataGap
+        # onde.metadata.active_set.gap_count — registered unconditionally on
+        # every primary. Non-zero means the startup audit found events
+        # without active-set provenance.
+        expr: onde_metadata_active_set_gap_count > 0
         for: 5m
         labels:
-          severity: warning
+          severity: critical
         annotations:
-          summary: "Writes queueing in degraded-pending on {{ $labels.node_id }}"
-          description: "{{ $value }} writes pending because cluster is below quorum."
-          runbook: "operations.md#6-incident--high-replication-lag"
+          summary: "{{ $value }} events on {{ $labels.node_id }} have no active-set metadata"
+          description: "Verifier will flag those events. Investigate provenance gap immediately."
+          runbook: "operations.md#11-incident--network-partition--split-brain"
 
+  - name: onde-store-warning-default-wiring
+    rules:
       - alert: OndeStoreDiskNearFull
         expr: onde_disk_usage_ratio > 0.8
         for: 10m
@@ -89,55 +103,201 @@ groups:
           severity: warning
         annotations:
           summary: "Disk on {{ $labels.node_id }} is {{ $value | humanizePercentage }} full"
-          description: "Approaching disk_warning_threshold; plan archival or capacity expansion."
+          description: "Approaching the configured warning_threshold; plan archival or capacity expansion."
           runbook: "operations.md#9-incident--disk-filling-up"
 
-      - alert: OndeStoreActiveSetFlapping
-        expr: increase(onde_cluster_active_set_generation[5m]) > 5
-        for: 1m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Active-set churning on {{ $labels.node_id }}"
-          description: "{{ $value }} generation bumps in 5 minutes — cluster membership is unstable."
-          runbook: "operations.md#7-incident--cluster-wont-form"
-
-      - alert: OndeStoreEtcdStale
-        expr: onde_coordination_etcd_last_success_age_seconds > 60
-        for: 1m
-        labels:
-          severity: warning
-        annotations:
-          summary: "etcd last-success age {{ $value }}s on {{ $labels.node_id }}"
-          description: "etcd appears to be flapping or slow."
-          runbook: "operations.md#7-incident--cluster-wont-form"
-
       - alert: OndeStoreClockSkewHigh
+        # abs(onde.hlc.physical_skew_nanos) > 1e9 ≈ 1s wall-clock drift.
+        # Auto-wired on every node by registerHlcMetrics(...).
         expr: abs(onde_hlc_physical_skew_nanos) > 1e9
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "HLC physical skew > 1s on {{ $labels.node_id }}"
-          description: "{{ $value }} ns skew — NTP may be broken."
+          description: "{{ $value }} ns skew — NTP / chrony may be broken."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreHlcBackwardJump
+        # Each NTP step backward or VM live-migration into the past
+        # increments the counter. Should be 0 in production.
+        expr: increase(onde_hlc_backward_jump_count[10m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HLC observed wall-clock backward jump on {{ $labels.node_id }}"
+          description: "Investigate NTP step corrections, VM live-migration, or manual `date` calls."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+  - name: onde-store-critical-optin
+    # ⚠ The rules in this group reference metrics that are NOT registered
+    # by the default v0.1.0 wiring. They require the operator to call the
+    # relevant `registerMetrics(...)` helper documented in metrics.md.
+    # Without that step every query in this group returns `no data`. Keep
+    # these rules disabled (or grep them out by label) until the
+    # corresponding helper is wired.
+    rules:
+      - alert: OndeStoreClusterDegraded
+        # Requires ClusterMetrics.registerActiveSetGauges(...) to be wired.
+        expr: onde_cluster_active_set_size < onde_cluster_minimum_replicas
+        for: 5m
+        labels:
+          severity: critical
+          requires_optin: "true"
+        annotations:
+          summary: "Active-set size {{ $value }} below minimum_replicas on {{ $labels.node_id }}"
+          description: "Cluster operating below quorum floor. One more failure → WRITE_BLOCKED."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStorePhiAccrualPeerFailing
+        # Requires ReplicationMetrics.register(...) to be wired.
+        expr: onde_replication_phi > 8
+        for: 30s
+        labels:
+          severity: critical
+          requires_optin: "true"
+        annotations:
+          summary: "Phi-accrual {{ $value }} peer for {{ $labels.node_id }}"
+          description: "Phi exceeds threshold; failure detector will mark peer as DEAD if sustained."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreEtcdUnreachable
+        # Requires EtcdCoordinator.registerMetrics(...) to be wired.
+        expr: onde_coordination_etcd_reachable == 0
+        for: 1m
+        labels:
+          severity: critical
+          requires_optin: "true"
+        annotations:
+          summary: "etcd unreachable from {{ $labels.node_id }}"
+          description: "Coordination plane is down; new joins, ring changes, primary promotions will stall."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreReplicationWriteBlocked
+        # Requires ReplicationMetrics.register(...) to be wired.
+        # onde.replication.state: 0=HEALTHY, 1=DEGRADED, 2=WRITE_BLOCKED
+        expr: onde_replication_state == 2
+        for: 1m
+        labels:
+          severity: critical
+          requires_optin: "true"
+        annotations:
+          summary: "Replication state WRITE_BLOCKED on {{ $labels.node_id }}"
+          description: "All backups timed out; primary is rejecting new writes."
+          runbook: "operations.md#6-incident--high-replication-lag"
+
+      - alert: OndeStoreActiveSetMetadataWriteFailing
+        # Requires the operator to wire MultiBackupReplicationManager.Builder
+        # .meterRegistry(...) to the externally-exported registry. Otherwise
+        # the counters live on an internal SimpleMeterRegistry and never
+        # appear at the scrape endpoint.
+        expr: rate(onde_metadata_active_set_write_failure_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          requires_optin: "true"
+        annotations:
+          summary: "active-set metadata writes failing on {{ $labels.node_id }}"
+          description: "Provenance gap — affected events durable but not annotated with their active set."
+          runbook: "operations.md#11-incident--network-partition--split-brain"
+
+  - name: onde-store-warning-optin
+    rules:
+      - alert: OndeStoreReplicationDegraded
+        # Requires ReplicationMetrics.register(...) to be wired.
+        expr: onde_replication_state == 1
+        for: 5m
+        labels:
+          severity: warning
+          requires_optin: "true"
+        annotations:
+          summary: "Replication state DEGRADED on {{ $labels.node_id }}"
+          description: "Writes queueing for replay; backups not currently HEALTHY."
+          runbook: "operations.md#6-incident--high-replication-lag"
+
+      - alert: OndeStoreDegradedPendingGrowing
+        # Requires ReplicationMetrics.register(...) to be wired.
+        expr: onde_replication_degraded_pending > 0
+        for: 5m
+        labels:
+          severity: warning
+          requires_optin: "true"
+        annotations:
+          summary: "{{ $value }} writes queueing in degraded-pending on {{ $labels.node_id }}"
+          description: "Cluster is below quorum; writes accumulating for replay."
+          runbook: "operations.md#6-incident--high-replication-lag"
+
+      - alert: OndeStoreActiveSetFlapping
+        # Requires ClusterMetrics.registerActiveSetGauges(...) to be wired.
+        expr: increase(onde_cluster_active_set_generation[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+          requires_optin: "true"
+        annotations:
+          summary: "Active-set churning on {{ $labels.node_id }}"
+          description: "{{ $value }} generation bumps in 5 minutes — cluster membership is unstable."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+      - alert: OndeStoreEtcdStale
+        # Requires EtcdCoordinator.registerMetrics(...) to be wired.
+        expr: onde_coordination_etcd_last_success_age_seconds > 60
+        for: 1m
+        labels:
+          severity: warning
+          requires_optin: "true"
+        annotations:
+          summary: "etcd last-success age {{ $value }}s on {{ $labels.node_id }}"
+          description: "etcd appears to be flapping or slow."
           runbook: "operations.md#7-incident--cluster-wont-form"
 
       - alert: OndeStoreReadCacheLowHitRate
+        # Requires ReadCache.registerMetrics(...) to be wired.
         expr: onde_read_cache_hit_rate < 0.5
         for: 30m
         labels:
           severity: warning
+          requires_optin: "true"
         annotations:
           summary: "Read-cache hit rate {{ $value | humanizePercentage }} on {{ $labels.node_id }}"
           description: "Sustained low hit rate suggests undersized cache or unusual access pattern. Acceptable for write-heavy workloads."
 
-  - name: onde-store-info
+      - alert: OndeStorePromoterStuck
+        # Requires BackupPromoter.registerMetrics(...) to be wired.
+        expr: increase(onde_coordination_promoter_etcd_unavailable_retries[5m]) > 3
+        for: 1m
+        labels:
+          severity: warning
+          requires_optin: "true"
+        annotations:
+          summary: "BackupPromoter on {{ $labels.node_id }} cannot reach etcd"
+          description: "Promotion attempts blocked by coordination outage. Check etcd cluster."
+          runbook: "operations.md#7-incident--cluster-wont-form"
+
+  - name: onde-store-info-optin
     rules:
       - alert: OndeStoreFencedNodesPresent
+        # Requires ClusterMetrics.registerActiveSetGauges(...) to be wired.
         expr: onde_cluster_fenced_nodes_count > 0
         for: 5m
         labels:
           severity: info
+          requires_optin: "true"
         annotations:
           summary: "{{ $value }} fenced nodes observed by {{ $labels.node_id }}"
           description: "Fenced nodes are excluded from the active set; usually transient during failover. Investigate if it does not clear within 10 min."
+
+      - alert: OndeStoreReplicationStreamStalled
+        # Requires per-peer ReplicationStreamClient.registerMetrics(...) wiring.
+        # A persistent non-zero in_flight_count during steady-state writes
+        # ≈ a backup's replication stream has stalled.
+        expr: onde_replication_in_flight_count > 0
+        for: 5m
+        labels:
+          severity: info
+          requires_optin: "true"
+        annotations:
+          summary: "{{ $value }} events in flight to {{ $labels.backup_node_id }} from {{ $labels.producer_id }}/{{ $labels.shard_id }}"
+          description: "Backup may have stalled. Primary's grace period will trip into DEGRADED if sustained."
+          runbook: "operations.md#6-incident--high-replication-lag"

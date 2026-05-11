@@ -1,250 +1,291 @@
 # Onde Store Metrics
 
-All metrics use [Micrometer](https://micrometer.io) and are exposed at
-`http://<node>:9090/metrics` in Prometheus format. The `.` separators in registration names
-(e.g. `onde.replication.phi`) are translated to `_` by the Prometheus naming convention
-(`onde_replication_phi`). All examples below use the on-the-wire Prometheus form.
-
-> **MVP scope notice.** The metrics catalog below reflects the **actual** metrics emitted
-> by `0.1.0-SNAPSHOT` of `io.onde:store-server` (audited from source 2026-05-08). The 08.04
-> prompt anticipated additional metrics (`onde_store_writes_per_second`,
-> `onde_store_signing_duration_seconds`, etc.) that are **not** implemented today; those are
-> listed in [Anticipated but not yet implemented](#anticipated-but-not-yet-implemented) so
-> ops dashboards don't reference fields that produce no data.
+> **v0.1.0 reality check.** Onde Store does NOT ship a Prometheus HTTP scrape
+> endpoint. Metrics live in an in-process [Micrometer](https://micrometer.io)
+> `SimpleMeterRegistry` reachable via `OndeNodeServer.meterRegistry()` /
+> `BackupNodeServer.meterRegistry()`. Operators wanting Prometheus / Datadog
+> / OTLP scrape are expected to wire an exporter themselves — see
+> [Wiring an external scrape endpoint](#wiring-an-external-scrape-endpoint).
+> The metric names below are the **Micrometer** names (dotted form). When you
+> wire a Prometheus exporter, Micrometer's
+> [`PrometheusMeterRegistry`](https://docs.micrometer.io/micrometer/reference/implementations/prometheus.html)
+> translates the dots to underscores: `onde.disk.usage_ratio` →
+> `onde_disk_usage_ratio`. Both forms are listed in each section.
 >
-> The implemented set is sufficient for production observability of cluster health,
-> replication, and disk; performance histograms (write/read latency) are deferred to a
-> follow-up release, captured in the morning-review findings.
+> This document was audited against `0.1.0-SNAPSHOT` of `io.onde:store-server`
+> on 2026-05-09 against the actual `meterRegistry()` returned by
+> `OndeNodeServer` and `BackupNodeServer`.
+
+## Metric counts at v0.1.0
+
+| Surface                                              | Counters | Gauges | Timers |
+|------------------------------------------------------|---------:|-------:|-------:|
+| `OndeNodeServer.meterRegistry()` (primary, default wiring) | 0       | 3     | 0     |
+| `BackupNodeServer.meterRegistry()` (backup, default wiring) | 0       | 7     | 0     |
+| Available via opt-in `registerMetrics(...)` helpers       | 2       | ~22   | 0     |
+
+There are **no histograms or timers** at v0.1.0. The 08.04 prompt anticipated
+write-latency histograms; those land in a follow-up release. For latency SLOs
+today, measure from the SDK side.
 
 ## Tag conventions
 
-| Tag         | Source                                         | Meaning |
-|-------------|------------------------------------------------|---------|
-| `node_id`   | per-node config `cluster.node_id`              | Unique identifier of the emitting node — every cluster-scoped metric carries this |
-| `instance`  | Prometheus scrape-target instance              | The `<host>:<port>` Prometheus scraped from |
+| Tag             | Source                                   | Where used |
+|-----------------|------------------------------------------|------------|
+| `node_id`       | `OndeNodeServerConfig.nodeId()`          | every cluster-scoped metric |
+| `producer_id`   | `OndeNodeServerConfig.producerId()`      | replication, read-cache, shard, active-set metadata |
+| `shard_id`      | `OndeNodeServerConfig.shardId()`         | replication-stream client |
+| `backup_node_id`| Peer node id                             | per-peer replication metrics |
+| `peer_node_id`  | Peer node id                             | phi-accrual (when wired by operator) |
 
-## Cluster health
+When a Prometheus exporter is wired, the Prometheus `instance` label is added
+by the scraper itself.
 
-### `onde_cluster_active_set_size`
+---
+
+## Wiring an external scrape endpoint
+
+At v0.1.0 the runtime exposes **no** built-in HTTP `/metrics` listener. The
+following operator paths are supported:
+
+### Option A — Add a Micrometer Prometheus exporter (recommended)
+
+The `meterRegistry()` accessor returns the live `MeterRegistry`. Operators
+embedding the server can attach a
+[`PrometheusMeterRegistry`](https://docs.micrometer.io/micrometer/reference/implementations/prometheus.html)
+alongside the bundled `SimpleMeterRegistry` and stand up a small HTTP listener
+(e.g. via `com.sun.net.httpserver.HttpServer`) on a dedicated port. Sketch:
+
+```java
+PrometheusMeterRegistry prom = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+((CompositeMeterRegistry) server.meterRegistry()).add(prom);  // requires wrapping at start
+HttpServer http = HttpServer.create(new InetSocketAddress(9090), 0);
+http.createContext("/metrics", exchange -> {
+    String body = prom.scrape();
+    exchange.sendResponseHeaders(200, body.length());
+    exchange.getResponseBody().write(body.getBytes());
+    exchange.close();
+});
+http.start();
+```
+
+The wrapping step (replacing the bundled `SimpleMeterRegistry` with a
+`CompositeMeterRegistry`) requires a small patch to `OndeNodeServer.start()`
+or a customer-side fork of the entry point. Engagement support is available
+from `support@onde.io`.
+
+### Option B — JMX / `jcmd`
+
+The `SimpleMeterRegistry` can be inspected via JMX once a `JmxMeterRegistry`
+is wired (same wrapping pattern as Option A). For ad-hoc reads without code
+changes, `jcmd <pid> GC.heap_info` and `jcmd <pid> Thread.print` confirm the
+process is alive but do NOT enumerate the meter registry's contents — only an
+explicit exporter does.
+
+### Option C — Push from a sidecar
+
+A sidecar container that links against `store-server` as a library and reads
+`OndeNodeServer.meterRegistry()` over a small admin JNI / gRPC layer is a
+viable customer-engagement path; we do not ship one at v0.1.0.
+
+---
+
+## Auto-wired metrics (default `OndeNodeServer.meterRegistry()`)
+
+The following metrics are registered into `OndeNodeServer.meterRegistry()`
+unconditionally on every primary-node startup. Their Prometheus form is the
+dotted name with `.` → `_`.
+
+### `onde.hlc.physical_skew_nanos`
 - **Type**: Gauge
 - **Tags**: `node_id`
-- **What**: Size of the cluster's active replication set as observed by this node.
-- **Expected**: 3 in steady state (the leader plus 2 backups). Drops to 2 transiently
-  during fencing; sustained < 3 indicates a degraded cluster.
+- **What**: Most recent `(HLC physical millis − wall millis) × 1e6`.
+- **Use**: persistently large positive values mean wall-clock is drifting
+  slow against the HLC. Sustained `> 1e9` (1 second) ≈ NTP / chrony broken
+  on this host.
 
-### `onde_cluster_active_backup_count`
+### `onde.hlc.backward_jump_count`
+- **Type**: Gauge over `AtomicLong` counter
+- **Tags**: `node_id`
+- **What**: Wall-clock backward jumps observed by the HLC. Each NTP step
+  correction or VM live-migration that lands in the past increments by 1.
+- **Use**: should be 0 in production with NTP. Non-zero ≈ investigate
+  clock-skew sources.
+
+### `onde.metadata.active_set.gap_count`
+- **Type**: Gauge over `int` field
+- **Tags**: `node_id`
+- **What**: Number of events scanned at startup (up to `STARTUP_AUDIT_MAX_EVENTS`)
+  that lacked active-set metadata.
+- **Use**: non-zero indicates a provenance gap — verifier will flag those
+  events; raise an incident.
+
+---
+
+## Auto-wired metrics (default `BackupNodeServer.meterRegistry()`)
+
+Backup nodes wire a richer default set because their lifecycle is simpler.
+
+### `onde.disk.usage_ratio`
 - **Type**: Gauge
 - **Tags**: `node_id`
-- **What**: Number of backups the leader sees as actively replicating.
-- **Expected**: 2 in steady state on the leader; 0 on follower nodes.
+- **What**: Data-directory disk usage ratio in `[0, 1]`.
+- **Alert**: `> 0.8` for 10 min (warning); `> 0.99` for 1 min (critical).
 
-### `onde_cluster_healthy_backup_count`
+### `onde.disk.status`
 - **Type**: Gauge
 - **Tags**: `node_id`
-- **What**: Number of backups passing health checks (phi-accrual under threshold,
-  replication current).
-- **Expected**: 2 in steady state.
+- **What**: `DiskSpaceGuard.Status` — `0` OK, `1` WARNING (over the configured
+  warn threshold), `2` BLOCKED (writes refused).
 
-### `onde_cluster_minimum_replicas`
+### `onde.disk.free_bytes`
 - **Type**: Gauge
 - **Tags**: `node_id`
-- **What**: Configured minimum quorum size for write acks (`cluster.replication.min_replicas_for_ack`).
-- **Use**: divide `onde_cluster_healthy_backup_count` + 1 (for the leader) by this to get
-  a "headroom" view.
+- **What**: Free bytes available on the data-directory `FileStore`.
 
-### `onde_cluster_active_set_generation`
+### `onde.node.health_mode`
 - **Type**: Gauge
 - **Tags**: `node_id`
-- **What**: Monotonically-increasing fence/generation token bumped on every active-set
-  change.
-- **Use**: alert on `delta(...[5m]) > 5` to catch flapping membership.
+- **What**: `0` OPERATIONAL, `1` READ_ONLY, `2` FAILED. Driven by
+  `NodeHealthState` — flips to READ_ONLY on chain corruption, FAILED on
+  unrecoverable startup.
 
-### `onde_cluster_fenced_nodes_count`
-- **Type**: Gauge
+### `onde.replication.hash_mismatch.count`
+- **Type**: Gauge over `AtomicLong` counter (incremented in
+  `BackupNodeServiceImpl`)
 - **Tags**: `node_id`
-- **What**: Number of nodes currently fenced out of the active set.
-- **Expected**: 0 in steady state.
+- **What**: Events received via replication whose wire-stamped hash did not
+  match the recomputed preimage hash.
+- **Alert**: `> 0` ever. Network corruption or malicious producer suspected.
 
-### `onde_cluster_replication_streams`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Open replication-stream count. On the leader, equals the number of healthy
-  backups receiving updates.
+### `onde.hlc.physical_skew_nanos`, `onde.hlc.backward_jump_count`
+Same definition as on the primary. Backups register the same HLC pair via the
+shared `BackupNodeServer.registerHlcMetrics(...)` helper.
 
-### `onde_node_health_mode`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Numeric encoding of the node's `NodeHealthState` mode. Values: `0` healthy,
-  `1` degraded, `2` failed (consult source for the canonical mapping).
+---
 
-## Replication
+## Opt-in metrics — registered when an operator calls `registerMetrics(...)`
 
-### `onde_replication_state`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Numeric encoding of the replication-manager state machine. Map values via the
-  `MultiBackupReplicationManager.State` enum in source.
+The remaining metrics are emitted by classes that expose a public
+`registerMetrics(MeterRegistry, ...)` method but are NOT called from the
+default wiring at v0.1.0. Customer integrations that wire them get a richer
+observability surface; alerts and dashboards reference these on the
+assumption that the operator has wired them. If you have not, those queries
+will return no data.
 
-### `onde_replication_phi`
-- **Type**: Gauge
-- **Tags**: `node_id`, `peer_node_id`
-- **What**: Phi-accrual failure-detector value for each peer. Higher = more suspicious.
-- **Expected**: < 5 in steady state (the threshold default is 8).
-- **Alert**: > 8 sustained for 30s ≈ peer is failing.
+### Cluster (`ClusterMetrics.register(...)`, `ClusterMetrics.registerActiveSetGauges(...)`)
 
-### `onde_replication_in_flight_count`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Number of in-flight replication ack waits. Spikes during write bursts and
-  drops back to near zero in steady state.
+| Name                                     | Type  | Tags        | What |
+|------------------------------------------|-------|-------------|------|
+| `onde.cluster.healthy_backup_count`      | Gauge | `node_id`   | Backups in HEALTHY replication state. |
+| `onde.cluster.active_backup_count`       | Gauge | `node_id`   | Total backups in the fan-out (any state). |
+| `onde.cluster.replication_streams`       | Gauge | `node_id`   | Open primary→backup replication streams. |
+| `onde.cluster.active_set_generation`     | Gauge | `node_id`   | Monotonic counter; increments on every active-set reconfig. |
+| `onde.cluster.active_set_size`           | Gauge | `node_id`   | Total nodes in the active set. Sustained `<` `minimum_replicas` ≈ degraded. |
+| `onde.cluster.minimum_replicas`          | Gauge | `node_id`   | Configured minimum-replicas floor. |
+| `onde.cluster.fenced_nodes_count`        | Gauge | `node_id`   | Nodes locally observed to be FENCED. |
 
-### `onde_replication_degraded_pending`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Pending writes when the cluster is operating below quorum (degraded mode).
-- **Alert**: > 0 sustained ≈ writes are queuing rather than acking.
+### Replication (`ReplicationMetrics.register(...)`, per-peer `registerMetrics(...)`)
 
-### `onde_replication_client_closed_count`
-- **Type**: Counter
-- **Tags**: `node_id`
-- **What**: Total replication-client connections closed (graceful + abrupt).
+| Name                                     | Type    | Tags                                                | What |
+|------------------------------------------|---------|-----------------------------------------------------|------|
+| `onde.replication.phi`                   | Gauge   | `node_id`                                           | Phi-accrual suspicion value for the primary's view of its backup. |
+| `onde.replication.degraded.pending`      | Gauge   | `node_id`                                           | Events written during DEGRADED that have not yet been replayed. |
+| `onde.replication.state`                 | Gauge   | `node_id`                                           | `0` HEALTHY, `1` DEGRADED, `2` WRITE_BLOCKED. |
+| `onde.replication.in_flight_count`       | Gauge   | `producer_id`, `shard_id`, `backup_node_id`         | Events sent to this backup but not yet acked. |
+| `onde.replication.client.closed.count`   | Gauge   | `backup_node_id`                                    | Times the GracePeriodManager closed an orphaned ReplicationStreamClient. |
 
-### `onde_replication_hash_mismatch_count`
-- **Type**: Counter
-- **Tags**: `node_id`
-- **What**: Times a replication batch was rejected because the leader's hash didn't match
-  the follower's expected predecessor.
-- **Alert**: rate > 0 sustained ≈ chain divergence; engage incident response immediately.
+### Coordination (`EtcdCoordinator.registerMetrics(...)`, `BackupPromoter.registerMetrics(...)`)
 
-## Disk
+| Name                                                  | Type    | Tags                       | What |
+|-------------------------------------------------------|---------|----------------------------|------|
+| `onde.coordination.etcd.reachable`                    | Gauge   | `node_id`                  | `1` if last etcd RPC succeeded; `0` otherwise. |
+| `onde.coordination.etcd.last_success_age_seconds`     | Gauge   | `node_id`                  | Seconds since the last successful etcd RPC. |
+| `onde.coordination.promoter.etcd_unavailable_retries` | Gauge   | `node_id`, `producer_id`   | Poll ticks where the BackupPromoter could not reach etcd. |
+| `onde.coordination.promoter.chain_promotion_refused`  | Gauge   | `node_id`, `producer_id`   | Poll ticks where the promoter saw a primary record that no longer matched its expectedPredecessor and stood down. |
 
-### `onde_disk_usage_ratio`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: `used / capacity` for the data dir, in `[0, 1]`.
-- **Alert**: > 0.8 for 10 min (`warning`); > 0.99 for 1 min (`critical`).
+### Read cache (`ReadCache.registerMetrics(...)`)
 
-### `onde_disk_status`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Numeric `DiskSpaceGuard.Status` — `0` OK, `1` WARNING (over `disk.warning_threshold`),
-  `2` HARD_LIMIT (writes refused).
+| Name                            | Type  | Tags                       | What |
+|---------------------------------|-------|----------------------------|------|
+| `onde.read_cache.hit_rate`      | Gauge | `node_id`, `producer_id`   | Hit rate for closed-segment reads in `[0, 1]`. |
+| `onde.read_cache.size_bytes`    | Gauge | `node_id`, `producer_id`   | Bytes currently held in the cache. |
 
-### `onde_disk_free_bytes`
-- **Type**: Gauge
-- **Tags**: `node_id`
+### Sharding (`ShardManager.registerMetrics(...)`)
 
-## Read cache
+| Name                          | Type  | Tags          | What |
+|-------------------------------|-------|---------------|------|
+| `onde.producer.shards_count`  | Gauge | `producer`    | Current internal shard count for the producer. |
 
-### `onde_read_cache_hit_rate`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Read-cache hit ratio in `[0, 1]`.
-- **Expected**: > 0.9 for read-heavy workloads with hot data; lower is fine for
-  write-heavy workloads.
+### Active-set metadata (`MultiBackupReplicationManager` constructor — uses its own internal registry by default)
 
-### `onde_read_cache_size_bytes`
-- **Type**: Gauge
-- **Tags**: `node_id`
+These are the only true `Counter`s in the codebase; they live on the registry
+passed to `MultiBackupReplicationManager.Builder.meterRegistry(...)`. The
+default production wiring does NOT pass `OndeNodeServer.meterRegistry()`
+through to the MBRM, so by default these counters are isolated. To surface
+them, operators must construct the MBRM with an explicit registry handle.
 
-## Coordination (etcd)
+| Name                                       | Type    | Tags          | What |
+|--------------------------------------------|---------|---------------|------|
+| `onde.metadata.active_set.write.success`   | Counter | `producer_id` | Successful active-set metadata writes per event. |
+| `onde.metadata.active_set.write.failure`   | Counter | `producer_id` | Failed active-set metadata writes per event — provenance gap. |
 
-### `onde_coordination_etcd_reachable`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: `1` if etcd is reachable, `0` if not.
-- **Alert**: `0` for any duration on a leader is critical.
+---
 
-### `onde_coordination_etcd_last_success_age_seconds`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Seconds since the last successful etcd RPC.
-- **Alert**: > 60s sustained ≈ etcd flapping.
+## JVM / process metrics
 
-### `onde_coordination_promoter_etcd_unavailable_retries`
-- **Type**: Counter
-- **Tags**: `node_id`
+Onde Store does NOT bind Micrometer's standard JVM binders
+(`JvmMemoryMetrics`, `JvmGcMetrics`, `ProcessorMetrics`, `JvmThreadMetrics`,
+…) at v0.1.0. The `SimpleMeterRegistry` is started bare. If you want JVM
+observability, attach the binders during your Prometheus-exporter wiring
+(Option A above):
 
-### `onde_coordination_promoter_chain_promotion_refused`
-- **Type**: Counter
-- **Tags**: `node_id`
-- **What**: Promotions blocked because the predecessor chain pin didn't match.
-- **Alert**: > 0 ≈ failed leader promotion attempt; investigate.
+```java
+new JvmMemoryMetrics().bindTo(prom);
+new JvmGcMetrics().bindTo(prom);
+new ProcessorMetrics().bindTo(prom);
+new JvmThreadMetrics().bindTo(prom);
+```
 
-## Producer / data path
+---
 
-### `onde_producer_shards_count`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Number of producer shards currently mounted on this node.
+## Anticipated metrics — NOT implemented at v0.1.0
 
-### `onde_metadata_active_set_write_success`
-- **Type**: Counter
-- **Tags**: `node_id`
+The 08.04 prompt assumed a richer instrumentation surface. The following
+names are **not** emitted at v0.1.0; do not reference them from dashboards
+or alerts. Captured for roadmap visibility:
 
-### `onde_metadata_active_set_write_failure`
-- **Type**: Counter
-- **Tags**: `node_id`
-- **Alert**: rate > 0 sustained ≈ etcd write path failing for membership updates.
+| Anticipated name                              | Status | Workaround |
+|-----------------------------------------------|--------|------------|
+| `onde_store_replication_lag_events`           | NOT IMPLEMENTED | Use `onde.replication.in_flight_count` + `onde.replication.phi` as proxy. |
+| `onde_store_replication_lag_seconds`          | NOT IMPLEMENTED | Same. |
+| `onde_store_replication_writes_acknowledged_total` | NOT IMPLEMENTED | The `MultiBackupReplicationManager.Builder` accepts an external registry — wire it to surface ack/failure counters. |
+| `onde_store_replication_writes_failed_total`  | NOT IMPLEMENTED | Use `onde.metadata.active_set.write.failure` (related but distinct concept). |
+| `onde_store_segments_active`                  | NOT IMPLEMENTED | Read the segment dir count from the filesystem if needed. |
+| `onde_store_segments_closed_total`            | NOT IMPLEMENTED | |
+| `onde_store_rocksdb_compaction_pending_bytes` | NOT IMPLEMENTED | RocksDB exposes this internally; explicit Micrometer binding required to surface. |
+| `onde_store_rocksdb_block_cache_hit_ratio`    | NOT IMPLEMENTED | Same. |
+| `onde_store_writes_per_second`                | NOT IMPLEMENTED | Derive from a wired `onde.metadata.active_set.write.success` counter via PromQL `rate(...)` once exporter is wired. |
+| `onde_store_reads_per_second`                 | NOT IMPLEMENTED | |
+| `onde_store_write_duration_seconds`           | NOT IMPLEMENTED | No write-latency histogram at v0.1.0. Measure from the SDK. |
+| `onde_store_signing_duration_seconds`         | NOT IMPLEMENTED | |
+| `onde_store_errors_total`                     | NOT IMPLEMENTED | Categorised error counter. Use log-aggregation alerting (see [`logging.md`](logging.md)) until then. |
+| `onde_store_anchor.*` (TSA emit / verify)     | NOT IMPLEMENTED | The 09.07.1.2 / F-19 anchor work logs via SLF4J; Micrometer instrumentation is a planned follow-up. Watch logs from `io.onde.store.anchor.StoreTimeAnchorScheduler` and `DefaultStoreAnchorEmitter`. |
+| `onde_store_resilience.*` (09.05 / 09.07.6)   | NOT IMPLEMENTED | Subsumed under `onde.replication.degraded.pending`, `onde.replication.state`, and `onde.coordination.promoter.*` for now. |
 
-### `onde_metadata_active_set_gap_count`
-- **Type**: Counter
-- **Tags**: `node_id`
-- **What**: Times a node observed a generation-token gap in the active-set sequence
-  (indicates membership update lost in transit).
+The implemented set is sufficient for production observability of cluster
+health, replication, disk, etcd, and HLC. The anticipated gap covers
+performance histograms, high-level rate counters, and per-subsystem error
+catalogues; the first customer engagement that demands per-percentile
+latency SLOs will trigger their implementation.
 
-## Hybrid logical clock
-
-### `onde_hlc_physical_skew_nanos`
-- **Type**: Gauge
-- **Tags**: `node_id`
-- **What**: Last observed nanosecond difference between this node's wall clock and the
-  HLC's logical advance. Sustained > 1 second ≈ NTP / chrony broken on this host.
-
-### `onde_hlc_backward_jump_count`
-- **Type**: Counter
-- **Tags**: `node_id`
-- **What**: Times the wall clock jumped backwards. Should be 0 in production with NTP.
-
-## JVM and process
-
-Standard JVM metrics auto-exposed by Micrometer's JVM binders: `jvm_memory_used_bytes`,
-`jvm_gc_pause_seconds`, `jvm_threads_states`, `process_cpu_usage`, etc. See
-[Micrometer JVM metrics](https://docs.micrometer.io/micrometer/reference/reference/jvm.html)
-for the full list. They follow Prometheus naming conventions and need no per-metric
-documentation here.
-
-## Anticipated but not yet implemented
-
-The 08.04 prompt anticipated the following metrics. They are **not** emitted by
-`0.1.0-SNAPSHOT` and should not be referenced from dashboards or alerts until they land.
-Captured here so morning review can prioritise:
-
-| Anticipated name                          | Status | Notes |
-|-------------------------------------------|--------|-------|
-| `onde_store_replication_lag_events`       | NOT IMPLEMENTED | Use `onde_replication_in_flight_count` + `onde_replication_phi` as proxy until implemented |
-| `onde_store_replication_lag_seconds`      | NOT IMPLEMENTED | Same |
-| `onde_store_replication_writes_acknowledged_total` | NOT IMPLEMENTED | |
-| `onde_store_replication_writes_failed_total` | NOT IMPLEMENTED | Use `onde_metadata_active_set_write_failure` (different concept but related) |
-| `onde_store_segments_active`              | NOT IMPLEMENTED | |
-| `onde_store_segments_closed_total`        | NOT IMPLEMENTED | |
-| `onde_store_rocksdb_compaction_pending_bytes` | NOT IMPLEMENTED | RocksDB exposes this internally; would need explicit Micrometer registration to surface |
-| `onde_store_rocksdb_block_cache_hit_ratio` | NOT IMPLEMENTED | RocksDB exposes this internally; would need explicit Micrometer registration |
-| `onde_store_writes_per_second`            | NOT IMPLEMENTED | A `rate(onde_store_replication_writes_acknowledged_total[5m])` derivation works once the counter exists |
-| `onde_store_reads_per_second`             | NOT IMPLEMENTED | |
-| `onde_store_write_duration_seconds`       | NOT IMPLEMENTED | Histogram for end-to-end write latency including replication ack |
-| `onde_store_signing_duration_seconds`     | NOT IMPLEMENTED | Histogram for ECDSA signing duration per write |
-| `onde_store_errors_total`                 | NOT IMPLEMENTED | Categorised error counter |
-
-The implemented metrics are sufficient for production observability today (cluster health,
-replication, disk, etcd, HLC). The anticipated gap covers performance histograms and
-high-level rate counters; first customer engagement that wants per-percentile latency SLOs
-will trigger their implementation.
+---
 
 ## See also
 
-- [`grafana-dashboard.json`](grafana-dashboard.json) — reference Grafana dashboard
-- [`alerts.yaml`](alerts.yaml) — Prometheus alerting rules
-- [`logging.md`](logging.md) — log format and key events to monitor
-- [`docs/operations.md`](../operations.md) — incident-response procedures referenced from
-  alerts
+- [`grafana-dashboard.json`](grafana-dashboard.json) — reference Grafana dashboard.
+- [`alerts.yaml`](alerts.yaml) — Prometheus alerting rules.
+- [`logging.md`](logging.md) — log format and key events to monitor.
+- [`../operations.md`](../operations.md) — incident-response procedures
+  referenced from each alert.
+- [`../deployment.md`](../deployment.md) — initial cluster deployment.

@@ -13,7 +13,7 @@
       }
     ]
   },
-  "description": "Onde Store reference dashboard. Imports cleanly into Grafana 9+ with a Prometheus data source pointing at the Store cluster's :9090/metrics scrape targets. Every panel uses metrics that exist in 0.1.0-SNAPSHOT (audited 2026-05-08).",
+  "description": "Onde Store reference dashboard. Imports cleanly into Grafana 9+ with a Prometheus data source pointing at a Prometheus exporter wrapped around the Store cluster's in-process Micrometer registry. v0.1.0 does NOT ship a built-in Prometheus HTTP scrape endpoint — operators must wire one (see metrics.md 'Wiring an external scrape endpoint'). Panels marked 'opt-in' reference metrics that require an explicit registerMetrics(...) call beyond the default wiring; they will be empty until wired.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -23,87 +23,59 @@
   "panels": [
     {
       "type": "row",
-      "title": "Cluster overview",
+      "title": "Cluster overview (auto-wired primary + backup)",
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}
     },
     {
       "type": "stat",
-      "title": "Active set size (per node)",
-      "targets": [{"expr": "onde_cluster_active_set_size", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "title": "Active-set metadata gap (primary)",
+      "description": "onde.metadata.active_set.gap_count — events found at startup audit without active-set provenance. Auto-wired on every primary. Healthy = 0.",
+      "targets": [{"expr": "onde_metadata_active_set_gap_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 2}, {"color": "green", "value": 3}]}}},
-      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 1}
+      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}},
+      "gridPos": {"h": 5, "w": 8, "x": 0, "y": 1}
     },
     {
       "type": "stat",
-      "title": "Healthy backups",
-      "targets": [{"expr": "onde_cluster_healthy_backup_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "title": "Node health mode (backup)",
+      "description": "onde.node.health_mode: 0=OPERATIONAL, 1=READ_ONLY, 2=FAILED. Auto-wired on backups via NodeHealthState.registerMetrics(). Opt-in on primary.",
+      "targets": [{"expr": "onde_node_health_mode", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 1}, {"color": "green", "value": 2}]}}},
-      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 1}
+      "fieldConfig": {"defaults": {"mappings": [{"options": {"0": {"text": "OPERATIONAL", "color": "green"}, "1": {"text": "READ_ONLY", "color": "yellow"}, "2": {"text": "FAILED", "color": "red"}}, "type": "value"}]}},
+      "gridPos": {"h": 5, "w": 8, "x": 8, "y": 1}
     },
     {
       "type": "stat",
-      "title": "Fenced nodes",
-      "targets": [{"expr": "onde_cluster_fenced_nodes_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "title": "Replication hash mismatch (backup)",
+      "description": "onde.replication.hash_mismatch.count — increments when wire-stamped hash does not match the recomputed preimage. Auto-wired on every backup. Healthy = 0.",
+      "targets": [{"expr": "onde_replication_hash_mismatch_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1}, {"color": "red", "value": 2}]}}},
-      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 1}
-    },
-    {
-      "type": "stat",
-      "title": "etcd reachable",
-      "targets": [{"expr": "onde_coordination_etcd_reachable", "legendFormat": "{{ node_id }}", "refId": "A"}],
-      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"mappings": [{"options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}, "type": "value"}]}},
-      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 1}
+      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}},
+      "gridPos": {"h": 5, "w": 8, "x": 16, "y": 1}
     },
 
     {
       "type": "row",
-      "title": "Replication health",
+      "title": "Disk + storage (auto-wired backup, opt-in primary)",
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 6}
-    },
-    {
-      "type": "timeseries",
-      "title": "Phi-accrual per peer",
-      "description": "Failure detector value per peer. Default threshold is 8; sustained > 8 marks the peer DEAD.",
-      "targets": [{"expr": "onde_replication_phi", "legendFormat": "{{ node_id }} → {{ peer_node_id }}", "refId": "A"}],
-      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 5}, {"color": "red", "value": 8}]}, "custom": {"thresholdsStyle": {"mode": "line"}}}},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 7}
-    },
-    {
-      "type": "timeseries",
-      "title": "In-flight replication",
-      "targets": [{"expr": "onde_replication_in_flight_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
-      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 7}
-    },
-    {
-      "type": "timeseries",
-      "title": "Hash-mismatch + degraded-pending",
-      "description": "Hash mismatch is critical (chain divergence). Degraded-pending indicates writes queueing under quorum loss.",
-      "targets": [
-        {"expr": "rate(onde_replication_hash_mismatch_count[5m])", "legendFormat": "hash_mismatch_rate / {{ node_id }}", "refId": "A"},
-        {"expr": "onde_replication_degraded_pending", "legendFormat": "degraded_pending / {{ node_id }}", "refId": "B"}
-      ],
-      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 15}
-    },
-
-    {
-      "type": "row",
-      "title": "Storage",
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 23}
     },
     {
       "type": "gauge",
       "title": "Disk usage ratio",
+      "description": "onde.disk.usage_ratio. Auto-wired on backups; opt-in on primary (DiskSpaceGuard.registerMetrics).",
       "targets": [{"expr": "onde_disk_usage_ratio", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
       "fieldConfig": {"defaults": {"min": 0, "max": 1, "unit": "percentunit", "thresholds": {"steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 0.8}, {"color": "red", "value": 0.99}]}}},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24}
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 7}
+    },
+    {
+      "type": "stat",
+      "title": "Disk status (0=OK, 1=WARN, 2=BLOCKED)",
+      "description": "onde.disk.status — DiskSpaceGuard mode. 2=BLOCKED means writes are being refused.",
+      "targets": [{"expr": "onde_disk_status", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"mappings": [{"options": {"0": {"text": "OK", "color": "green"}, "1": {"text": "WARNING", "color": "yellow"}, "2": {"text": "BLOCKED", "color": "red"}}, "type": "value"}]}},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 7}
     },
     {
       "type": "timeseries",
@@ -111,68 +83,197 @@
       "targets": [{"expr": "onde_disk_free_bytes", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
       "fieldConfig": {"defaults": {"unit": "bytes"}},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24}
-    },
-    {
-      "type": "timeseries",
-      "title": "Read-cache hit rate",
-      "targets": [{"expr": "onde_read_cache_hit_rate", "legendFormat": "{{ node_id }}", "refId": "A"}],
-      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"min": 0, "max": 1, "unit": "percentunit"}},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32}
-    },
-    {
-      "type": "timeseries",
-      "title": "Producer shards mounted",
-      "targets": [{"expr": "onde_producer_shards_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
-      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 32}
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 7}
     },
 
     {
       "type": "row",
-      "title": "Hybrid logical clock",
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 40}
+      "title": "Hybrid logical clock (auto-wired everywhere)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 15}
     },
     {
       "type": "timeseries",
       "title": "HLC physical skew (ns)",
-      "description": "Sustained > 1e9 (1 second) indicates broken NTP.",
+      "description": "onde.hlc.physical_skew_nanos. Sustained > 1e9 (1 second) ≈ broken NTP.",
       "targets": [{"expr": "onde_hlc_physical_skew_nanos", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"unit": "ns"}},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 41}
+      "fieldConfig": {"defaults": {"unit": "ns", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1e8}, {"color": "red", "value": 1e9}]}, "custom": {"thresholdsStyle": {"mode": "line"}}}},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16}
     },
     {
       "type": "timeseries",
       "title": "HLC backward jumps (cumulative)",
+      "description": "onde.hlc.backward_jump_count — every NTP step backward or VM live-migration into the past increments by 1.",
       "targets": [{"expr": "onde_hlc_backward_jump_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 41}
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16}
     },
 
     {
       "type": "row",
-      "title": "Coordination",
-      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 49}
+      "title": "Replication health (opt-in — requires ReplicationMetrics.register / per-peer wiring)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 24}
+    },
+    {
+      "type": "stat",
+      "title": "Replication state (0=HEALTHY, 1=DEGRADED, 2=WRITE_BLOCKED)",
+      "description": "Opt-in. Requires ReplicationMetrics.register(...) to be called by the operator.",
+      "targets": [{"expr": "onde_replication_state", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"mappings": [{"options": {"0": {"text": "HEALTHY", "color": "green"}, "1": {"text": "DEGRADED", "color": "yellow"}, "2": {"text": "WRITE_BLOCKED", "color": "red"}}, "type": "value"}]}},
+      "gridPos": {"h": 6, "w": 8, "x": 0, "y": 25}
+    },
+    {
+      "type": "stat",
+      "title": "Degraded-pending writes",
+      "description": "Opt-in. onde.replication.degraded.pending — writes queueing under quorum loss.",
+      "targets": [{"expr": "onde_replication_degraded_pending", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1}, {"color": "red", "value": 100}]}}},
+      "gridPos": {"h": 6, "w": 8, "x": 8, "y": 25}
+    },
+    {
+      "type": "timeseries",
+      "title": "Phi-accrual",
+      "description": "Opt-in. Default phi-accrual threshold is 8; sustained > 8 marks the peer DEAD.",
+      "targets": [{"expr": "onde_replication_phi", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 5}, {"color": "red", "value": 8}]}, "custom": {"thresholdsStyle": {"mode": "line"}}}},
+      "gridPos": {"h": 6, "w": 8, "x": 16, "y": 25}
+    },
+    {
+      "type": "timeseries",
+      "title": "In-flight replication per backup (opt-in per-peer)",
+      "description": "Opt-in. Requires ReplicationStreamClient.registerMetrics(...) per peer.",
+      "targets": [{"expr": "onde_replication_in_flight_count", "legendFormat": "{{ producer_id }}/{{ shard_id }} → {{ backup_node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 31}
+    },
+    {
+      "type": "timeseries",
+      "title": "GracePeriodManager: client-closed counter",
+      "description": "Opt-in. onde.replication.client.closed.count climbs when the GracePeriodManager closes orphaned ReplicationStreamClients after a reconnect.",
+      "targets": [{"expr": "onde_replication_client_closed_count", "legendFormat": "{{ backup_node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 31}
+    },
+
+    {
+      "type": "row",
+      "title": "Cluster active-set (opt-in — requires ClusterMetrics.registerActiveSetGauges)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 39}
+    },
+    {
+      "type": "stat",
+      "title": "Active-set size",
+      "targets": [{"expr": "onde_cluster_active_set_size", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 2}, {"color": "green", "value": 3}]}}},
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 40}
+    },
+    {
+      "type": "stat",
+      "title": "Healthy backups",
+      "targets": [{"expr": "onde_cluster_healthy_backup_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 1}, {"color": "green", "value": 2}]}}},
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 40}
+    },
+    {
+      "type": "stat",
+      "title": "Fenced nodes",
+      "targets": [{"expr": "onde_cluster_fenced_nodes_count", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1}, {"color": "red", "value": 2}]}}},
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 40}
+    },
+    {
+      "type": "stat",
+      "title": "Active-set generation",
+      "description": "Monotonic; high rate of change ≈ flapping membership.",
+      "targets": [{"expr": "onde_cluster_active_set_generation", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 40}
+    },
+
+    {
+      "type": "row",
+      "title": "Coordination — etcd + promoter (opt-in)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 45}
+    },
+    {
+      "type": "stat",
+      "title": "etcd reachable",
+      "description": "Opt-in. Requires EtcdCoordinator.registerMetrics(...).",
+      "targets": [{"expr": "onde_coordination_etcd_reachable", "legendFormat": "{{ node_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"mappings": [{"options": {"0": {"text": "DOWN", "color": "red"}, "1": {"text": "UP", "color": "green"}}, "type": "value"}]}},
+      "gridPos": {"h": 6, "w": 8, "x": 0, "y": 46}
     },
     {
       "type": "timeseries",
       "title": "etcd last-success age (s)",
       "targets": [{"expr": "onde_coordination_etcd_last_success_age_seconds", "legendFormat": "{{ node_id }}", "refId": "A"}],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "fieldConfig": {"defaults": {"unit": "s"}},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 50}
+      "fieldConfig": {"defaults": {"unit": "s", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 30}, {"color": "red", "value": 60}]}}},
+      "gridPos": {"h": 6, "w": 8, "x": 8, "y": 46}
     },
     {
       "type": "timeseries",
-      "title": "Active-set write success vs failure",
+      "title": "Promoter — etcd-unavailable retries + chain-promotion-refused",
+      "description": "Opt-in. Both gauges are read from BackupPromoter.registerMetrics(). A climb in either ≈ failed leader promotion attempts.",
       "targets": [
-        {"expr": "rate(onde_metadata_active_set_write_success[5m])", "legendFormat": "success / {{ node_id }}", "refId": "A"},
-        {"expr": "rate(onde_metadata_active_set_write_failure[5m])", "legendFormat": "failure / {{ node_id }}", "refId": "B"}
+        {"expr": "onde_coordination_promoter_etcd_unavailable_retries", "legendFormat": "etcd_unavailable / {{ node_id }} / {{ producer_id }}", "refId": "A"},
+        {"expr": "onde_coordination_promoter_chain_promotion_refused", "legendFormat": "chain_refused / {{ node_id }} / {{ producer_id }}", "refId": "B"}
       ],
       "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 50}
+      "gridPos": {"h": 6, "w": 8, "x": 16, "y": 46}
+    },
+
+    {
+      "type": "row",
+      "title": "Read cache + sharding (opt-in — requires ReadCache.registerMetrics / ShardManager.registerMetrics)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 52}
+    },
+    {
+      "type": "timeseries",
+      "title": "Read-cache hit rate",
+      "targets": [{"expr": "onde_read_cache_hit_rate", "legendFormat": "{{ node_id }}/{{ producer_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"min": 0, "max": 1, "unit": "percentunit"}},
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 53}
+    },
+    {
+      "type": "timeseries",
+      "title": "Read-cache size (bytes)",
+      "targets": [{"expr": "onde_read_cache_size_bytes", "legendFormat": "{{ node_id }}/{{ producer_id }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "fieldConfig": {"defaults": {"unit": "bytes"}},
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 53}
+    },
+    {
+      "type": "timeseries",
+      "title": "Producer shards mounted",
+      "targets": [{"expr": "onde_producer_shards_count", "legendFormat": "{{ producer }}", "refId": "A"}],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 53}
+    },
+
+    {
+      "type": "row",
+      "title": "Active-set metadata writes (opt-in — requires MultiBackupReplicationManager.Builder.meterRegistry wiring)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 61}
+    },
+    {
+      "type": "timeseries",
+      "title": "Active-set metadata write rate (success vs failure)",
+      "description": "Opt-in. MBRM uses an internal SimpleMeterRegistry by default; pass an external registry through the Builder to surface these counters.",
+      "targets": [
+        {"expr": "rate(onde_metadata_active_set_write_success_total[5m])", "legendFormat": "success / {{ producer_id }}", "refId": "A"},
+        {"expr": "rate(onde_metadata_active_set_write_failure_total[5m])", "legendFormat": "failure / {{ producer_id }}", "refId": "B"}
+      ],
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 62}
     }
   ],
   "refresh": "30s",
@@ -200,8 +301,8 @@
   "time": {"from": "now-1h", "to": "now"},
   "timepicker": {},
   "timezone": "",
-  "title": "Onde Store — Cluster overview",
+  "title": "Onde Store - Cluster overview (v0.1.0)",
   "uid": "onde-store-overview",
-  "version": 1,
+  "version": 2,
   "weekStart": ""
 }
