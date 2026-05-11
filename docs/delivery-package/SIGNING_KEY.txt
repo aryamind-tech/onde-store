@@ -59,14 +59,73 @@ of relying on the copy shipped in this package:
 Then verify the fingerprint as above. Either path (bundled or
 keyserver-fetched) ends with the same key.
 
+Container image signature (cosign keyless / Sigstore)
+-----------------------------------------------------
+
+In addition to the GPG signatures on the standalone CLI jar and other
+release artifacts (above), the Store Docker image tarball shipped in
+this delivery package is signed by Sigstore-anchored cosign keyless
+signing. The signing identity is NOT a long-lived Aryamind key; it is
+the specific GitHub Actions workflow run that built the image. This is
+stronger than a key-based signature for build provenance because:
+
+  - The signing certificate is short-lived (~10 minutes) — there is no
+    long-lived signing key for an attacker to compromise.
+  - Every signature is anchored in the public Sigstore Rekor
+    transparency log (rekor.sigstore.dev) with a unique log index. You
+    can audit the log entry independently to confirm the certificate
+    was issued by Sigstore to the named GitHub Actions identity at the
+    claimed time.
+  - The certificate identity binds the signature to ONE specific
+    workflow file path + git ref. An attacker can't sign with the
+    Aryamind identity without compromising the GitHub Actions runtime
+    + the aryamind-tech org.
+
+Customer verification:
+
+    # Install cosign (one-time).
+    # See https://docs.sigstore.dev/cosign/installation for binaries
+    # and SHA256 checksums. Verify the cosign binary itself before use.
+
+    # The signature, certificate, and identity recipe ship in this
+    # delivery package alongside the image tarball:
+    #   onde-store-0.1.0.tar
+    #   onde-store-0.1.0.sig             (cosign signature)
+    #   onde-store-0.1.0.cert.pem        (Fulcio certificate)
+    #   onde-store-0.1.0.cosign-status.txt   (verification recipe)
+
+    # The exact identity / ref values are in cosign-status.txt;
+    # they look like this (substituting your release tag):
+    cosign verify-blob \
+      --certificate-identity=https://github.com/aryamind-tech/onde-store/.github/workflows/build-store.yml@refs/tags/v0.1.0 \
+      --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+      --signature onde-store-0.1.0.sig \
+      --certificate onde-store-0.1.0.cert.pem \
+      onde-store-0.1.0.tar
+
+A successful verification prints:
+
+    Verified OK
+
+A failure means the tarball was modified, the signature/certificate is
+not for this specific tarball, or the certificate identity doesn't
+match the expected workflow + ref. Either way, STOP and contact
+support@onde.io before loading the image.
+
 Key rotation
 ------------
 
-If Aryamind rotates the release signing key (planned or emergency), the
-new key fingerprint will be published at the three locations listed
+If Aryamind rotates the GPG release signing key (planned or emergency),
+the new key fingerprint will be published at the three locations listed
 above and announced through the same delivery channel as the original
 key. The bundled `aryamind-release-key.asc` in subsequent delivery
 packages will be the new key.
 
 Until you have explicitly received a notice of rotation through your
 established Aryamind contact channel, trust ONLY the fingerprint above.
+
+The cosign image-signature path has no "key rotation" equivalent — every
+build issues a fresh short-lived certificate from Sigstore. What changes
+between releases is the certificate identity (the workflow ref portion),
+which is documented per-release in cosign-status.txt within the
+delivery package.

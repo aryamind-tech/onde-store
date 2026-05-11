@@ -116,29 +116,6 @@ jobs:
           output-file: sbom-store.cdx.json
           upload-artifact: false
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3
-
-      - name: Sign image with cosign
-        env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-        run: |
-          # Sign the locally-built image and emit the detached signature
-          # alongside the tarball. The COSIGN_PRIVATE_KEY secret is the
-          # Aryamind release-signing key (operator manual action: bind in
-          # repository Settings → Secrets, see EXECUTION_NOTES.md).
-          if [ -z "${COSIGN_PRIVATE_KEY:-}" ]; then
-            echo "::warning::COSIGN_PRIVATE_KEY secret unset — skipping signature"
-            echo "skip" > cosign-status.txt
-          else
-            cosign sign --yes --key env://COSIGN_PRIVATE_KEY \
-              --output-signature cosign-sig-store.sig \
-              --output-certificate cosign-cert-store.pem \
-              ${{ steps.imgtag.outputs.image }}
-            echo "signed" > cosign-status.txt
-          fi
-
       - name: Save image as gzipped tar (Channel B archive)
         run: |
           docker save ${{ steps.imgtag.outputs.image }} \
@@ -146,6 +123,51 @@ jobs:
           gzip -k -9 ${{ steps.imgtag.outputs.tarball }}
           sha256sum ${{ steps.imgtag.outputs.archive }} \
             > ${{ steps.imgtag.outputs.archive }}.sha256
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign archive with cosign (keyless, Sigstore/Rekor)
+        env:
+          # Keyless signing: cosign auto-discovers the GitHub Actions OIDC
+          # token and uses it to obtain a short-lived signing certificate
+          # from Sigstore's Fulcio. The signature + certificate get
+          # anchored in Rekor (the public Sigstore transparency log) AND
+          # emitted locally for inclusion in the delivery package. No
+          # COSIGN_PRIVATE_KEY / COSIGN_PASSWORD secrets needed.
+          #
+          # Identity surfaced in the certificate:
+          #   https://github.com/aryamind-tech/onde-store/.github/workflows/build-store.yml@<ref>
+          # Issuer:
+          #   https://token.actions.githubusercontent.com
+          # The customer-side verification recipe is in
+          # docs/delivery-package/SIGNING_KEY.txt (image-signature section).
+          COSIGN_EXPERIMENTAL: '1'
+        run: |
+          cosign sign-blob --yes \
+            --output-signature cosign-sig-store.sig \
+            --output-certificate cosign-cert-store.pem \
+            ${{ steps.imgtag.outputs.archive }}
+          # Surface the certificate identity for ops + customer
+          # verification:
+          cat > cosign-status.txt <<EOF
+          ## Cosign keyless identity
+
+          Workflow:  ${{ github.server_url }}/${{ github.repository }}/.github/workflows/build-store.yml
+          Ref:       ${{ github.ref }}
+          SHA:       ${{ github.sha }}
+          Run id:    ${{ github.run_id }}
+          Issuer:    https://token.actions.githubusercontent.com
+          Archive:   ${{ steps.imgtag.outputs.archive }}
+
+          Customer verification:
+            cosign verify-blob \\
+              --certificate-identity=${{ github.server_url }}/${{ github.repository }}/.github/workflows/build-store.yml@${{ github.ref }} \\
+              --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\
+              --signature cosign-sig-store.sig \\
+              --certificate cosign-cert-store.pem \\
+              ${{ steps.imgtag.outputs.archive }}
+          EOF
 
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@v4
