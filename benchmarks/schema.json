@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://onde.io/benchmarks/schema/v1",
+  "title": "Onde benchmark result envelope (v1)",
+  "description": "Common envelope wrapping every Onde benchmark result (microbench, component, e2e). Every benchmark driver emits a JSON document conforming to this schema into benchmarks/results/. The regression workflow and customer-facing performance docs both consume this format.",
+  "type": "object",
+  "required": ["version", "timestamp", "git_commit", "benchmark", "category", "environment", "config", "results"],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Schema URI; should equal https://onde.io/benchmarks/schema/v1."
+    },
+    "version": {
+      "type": "string",
+      "const": "1",
+      "description": "Envelope schema major version. Bump on breaking changes only."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 / ISO 8601 timestamp at start of run."
+    },
+    "git_commit": {
+      "type": "string",
+      "minLength": 7,
+      "description": "Full or short git SHA of the build under test. 'unknown' is permitted for runs outside a git checkout."
+    },
+    "benchmark": {
+      "type": "string",
+      "description": "Stable identifier for the benchmark, e.g. 'store-write-throughput', 'witness-throughput', 'e2e-pipeline', or a JMH benchmark FQN like 'io.onde.protocol.bench.SigningBenchmark.signEvent'."
+    },
+    "category": {
+      "type": "string",
+      "enum": ["microbench", "component", "e2e"],
+      "description": "Benchmark category. microbench = JMH; component = single-component scaled load; e2e = full pipeline."
+    },
+    "environment": {
+      "type": "object",
+      "required": ["cpu_model", "cpu_count", "memory_gb", "os"],
+      "additionalProperties": true,
+      "properties": {
+        "cpu_model": { "type": "string" },
+        "cpu_count": { "type": "integer", "minimum": 1 },
+        "memory_gb": { "type": "integer", "minimum": 0 },
+        "os": { "type": "string" },
+        "jvm": { "type": "string" },
+        "node_count": { "type": "integer", "minimum": 1 },
+        "instance_type": { "type": "string" }
+      }
+    },
+    "config": {
+      "type": "object",
+      "description": "Benchmark-specific configuration knobs. Free-form to accommodate per-benchmark variations.",
+      "additionalProperties": true
+    },
+    "results": {
+      "type": "object",
+      "description": "Benchmark-specific output metrics. Common fields: throughput, latency percentiles, error counts. Free-form to accommodate per-benchmark variations.",
+      "additionalProperties": true
+    },
+    "raw_artifacts": {
+      "type": "array",
+      "description": "Optional list of paths (relative to the results directory) pointing to raw output files (JMH JSON, loadgen TSVs, container stats, etc.).",
+      "items": { "type": "string" }
+    }
+  }
+}

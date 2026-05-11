@@ -1,0 +1,37 @@
+# Verify CLI throughput component benchmark.
+#
+# Drives a fixed workload of pre-built .owp files through the verify
+# CLI and measures wall-clock time. CPU-bound (signature + Merkle).
+
+name: verify-throughput
+category: component
+description: |
+  Measure how many .owp files / events / second the verify CLI
+  processes on a single CPU core.
+
+setup:
+  verify_image: ghcr.io/aryamind-tech/onde-verify:0.1.0-SNAPSHOT
+  fixtures:
+    file_count: 100
+    events_per_file: 1000
+    payload_size_bytes: 1024
+  threads: 1                          # CPU-bound; use 1 thread for the
+                                      # baseline number, sweep separately.
+
+measurement:
+  warmup_files: 5                     # ignore JIT warmup
+  metrics:
+    - files_per_second
+    - events_per_second
+    - p50_per_file_ms
+    - p99_per_file_ms
+    - cpu_percent
+    - failures
+
+acceptance:
+  events_per_second_min: 1000
+  failures_max: 0
+
+output:
+  results_dir: benchmarks/results
+  envelope_schema: ../schema.json

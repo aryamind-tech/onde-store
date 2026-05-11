@@ -1,0 +1,46 @@
+# Store write throughput component benchmark.
+#
+# Operator-run only. The matching driver script is
+# benchmarks/scripts/store-write-throughput.sh which provisions the
+# stack via benchmarks/docker/docker-compose.store.yml, runs the load
+# generator, and emits a results envelope into benchmarks/results/.
+
+name: store-write-throughput
+category: component
+description: |
+  Measure sustained write throughput against a 3-node Onde Store
+  cluster with synchronous replication. 1 KB event payload, 10
+  concurrent producer IDs.
+
+setup:
+  store_nodes: 3
+  store_image: ghcr.io/aryamind-tech/onde-store-server:0.1.0-SNAPSHOT
+  replication: sync
+  client:
+    image: ghcr.io/aryamind-tech/onde-loadgen:0.1.0-SNAPSHOT
+    producer_count: 10
+    payload_size_bytes: 1024
+    target_writes_per_second: 5000   # per node × 3 nodes
+
+measurement:
+  warmup_seconds: 30
+  duration_seconds: 300
+  metrics:
+    - writes_per_second
+    - p50_latency_ms
+    - p95_latency_ms
+    - p99_latency_ms
+    - replication_lag_max_events
+    - cpu_percent_per_node
+    - memory_mb_per_node
+    - errors
+
+acceptance:
+  writes_per_second_min: 5000        # per-node sustained
+  p99_latency_ms_max: 50
+  replication_lag_max_events_max: 100
+  errors_max: 0
+
+output:
+  results_dir: benchmarks/results
+  envelope_schema: ../schema.json

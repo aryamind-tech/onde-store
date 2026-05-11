@@ -1,0 +1,91 @@
+# Stack used by benchmarks/scripts/store-write-throughput.sh.
+#
+# Three-node Onde Store cluster with sync replication, plus a
+# load-generator client. Image tags resolve from STORE_IMAGE /
+# LOADGEN_IMAGE env vars (set by the driver script). A .env file
+# committed alongside this compose file would also work.
+#
+# This compose file is operator-run, not invoked by CI. Numbers
+# from `docker-compose up` on a developer laptop must NOT be
+# published — see BENCHMARKS.md.
+
+services:
+  store-1:
+    image: ${STORE_IMAGE:-ghcr.io/aryamind-tech/onde-store-server:0.1.0-SNAPSHOT}
+    container_name: store-1
+    environment:
+      - ONDE_STORE_NODE_ID=1
+      - ONDE_STORE_PEERS=store-1:9090,store-2:9090,store-3:9090
+      - ONDE_STORE_REPLICATION_MODE=SYNC
+      - JAVA_OPTS=-Xms2g -Xmx2g
+    volumes:
+      - store-1-data:/var/lib/onde-store
+    ports:
+      - "9091:9090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9090/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  store-2:
+    image: ${STORE_IMAGE:-ghcr.io/aryamind-tech/onde-store-server:0.1.0-SNAPSHOT}
+    container_name: store-2
+    environment:
+      - ONDE_STORE_NODE_ID=2
+      - ONDE_STORE_PEERS=store-1:9090,store-2:9090,store-3:9090
+      - ONDE_STORE_REPLICATION_MODE=SYNC
+      - JAVA_OPTS=-Xms2g -Xmx2g
+    volumes:
+      - store-2-data:/var/lib/onde-store
+    ports:
+      - "9092:9090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9090/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  store-3:
+    image: ${STORE_IMAGE:-ghcr.io/aryamind-tech/onde-store-server:0.1.0-SNAPSHOT}
+    container_name: store-3
+    environment:
+      - ONDE_STORE_NODE_ID=3
+      - ONDE_STORE_PEERS=store-1:9090,store-2:9090,store-3:9090
+      - ONDE_STORE_REPLICATION_MODE=SYNC
+      - JAVA_OPTS=-Xms2g -Xmx2g
+    volumes:
+      - store-3-data:/var/lib/onde-store
+    ports:
+      - "9093:9090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9090/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  loadgen:
+    image: ${LOADGEN_IMAGE:-ghcr.io/aryamind-tech/onde-loadgen:0.1.0-SNAPSHOT}
+    container_name: loadgen
+    depends_on:
+      store-1:
+        condition: service_healthy
+      store-2:
+        condition: service_healthy
+      store-3:
+        condition: service_healthy
+    environment:
+      - LOADGEN_TARGETS=store-1:9090,store-2:9090,store-3:9090
+      - LOADGEN_PRODUCERS=${LOADGEN_PRODUCERS:-10}
+      - LOADGEN_PAYLOAD_SIZE=${LOADGEN_PAYLOAD_SIZE:-1024}
+      - LOADGEN_TARGET_WPS=${LOADGEN_TARGET_WPS:-15000}
+      - LOADGEN_DURATION_SECONDS=${LOADGEN_DURATION_SECONDS:-300}
+      - LOADGEN_WARMUP_SECONDS=${LOADGEN_WARMUP_SECONDS:-30}
+      - LOADGEN_OUTPUT=/results/loadgen.json
+    volumes:
+      - ${RESULTS_DIR:-./results}:/results
+
+volumes:
+  store-1-data:
+  store-2-data:
+  store-3-data:
