@@ -40,8 +40,11 @@ on:
 
 permissions:
   contents: read
-  # `packages: write` is needed iff push_to_ghcr is true; left at the
-  # workflow level so the optional step's reviewer can audit the surface.
+  # `packages: read` lets the build pull onde-protocol / onde-verify /
+  # onde-sdk-java snapshots from maven.pkg.github.com via GITHUB_TOKEN.
+  # `packages: write` is also needed iff push_to_ghcr is true; both are
+  # left at the workflow level so the optional GHCR step's reviewer can
+  # audit the surface.
   packages: write
   id-token: write
 
@@ -67,27 +70,10 @@ jobs:
         with:
           path: onde-store
 
-      # The Apache 2.0 sister modules (onde-protocol, onde-verify,
-      # onde-sdk-java-core) live in their own repos and are pulled into
-      # the local Maven cache here so the Store build resolves them
-      # without a real Maven Central deploy. Real production builds will
-      # consume them from the customer's private mirror — see
-      # EXECUTION_NOTES.md.
-      - name: Checkout onde-protocol
-        uses: actions/checkout@v4
-        with:
-          repository: aryamind-tech/onde-protocol
-          path: onde-protocol
-      - name: Checkout onde-verify
-        uses: actions/checkout@v4
-        with:
-          repository: aryamind-tech/onde-verify
-          path: onde-verify
-      - name: Checkout onde-sdk-java
-        uses: actions/checkout@v4
-        with:
-          repository: aryamind-tech/onde-sdk-java
-          path: onde-sdk-java
+      # Sibling Apache 2.0 modules (onde-protocol, onde-verify,
+      # onde-sdk-java-core) are now resolved from GitHub Packages via the
+      # <repositories> entry in pom.xml + the github-packages server-id
+      # bound below. No more sibling checkouts / `mvn install` dance.
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -95,15 +81,15 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-
-      - name: Install foundational deps locally
-        run: |
-          for repo in onde-protocol onde-verify onde-sdk-java; do
-            (cd "$repo" && mvn -B -ntp -DskipTests install)
-          done
+          server-id: github-packages
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
 
       - name: Build Store JAR (skip tests; CI workflow gates tests)
         working-directory: onde-store
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: mvn -B -ntp -DskipTests package
 
       - name: Set up Docker Buildx

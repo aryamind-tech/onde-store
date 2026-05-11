@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Maven settings template for resolving / publishing onde snapshot artifacts
+  via GitHub Packages. Used by CI (actions/setup-java auto-generates a
+  settings.xml from the server-id input, but local devs and other CI flows
+  can copy this to ~/.m2/settings.xml). Replace ${env.GITHUB_ACTOR} /
+  ${env.GITHUB_TOKEN} with a personal access token (scope: read:packages,
+  write:packages) for local use.
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0
+                              https://maven.apache.org/xsd/settings-1.0.0.xsd">
+  <servers>
+    <server>
+      <id>github-packages</id>
+      <username>${env.GITHUB_ACTOR}</username>
+      <password>${env.GITHUB_TOKEN}</password>
+    </server>
+  </servers>
+</settings>

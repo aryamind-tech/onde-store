@@ -84,6 +84,33 @@
         <google-java-format.version>1.22.0</google-java-format.version>
     </properties>
 
+    <!--
+      GitHub Packages snapshot mirrors for sibling Aryamind artifacts.
+      Inherited by store-server and any future submodules. Auth is supplied
+      by the consuming CI workflow's settings.xml (server-id =
+      `github-packages`, GITHUB_TOKEN). LAUNCH.01 Phase 2.
+    -->
+    <repositories>
+        <repository>
+            <id>github-onde-protocol</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-protocol</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
+        <repository>
+            <id>github-onde-verify</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-verify</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
+        <repository>
+            <id>github-onde-sdk-java</id>
+            <url>https://maven.pkg.github.com/aryamind-tech/onde-sdk-java</url>
+            <snapshots><enabled>true</enabled></snapshots>
+            <releases><enabled>true</enabled></releases>
+        </repository>
+    </repositories>
+
     <dependencyManagement>
         <dependencies>
             <dependency>
