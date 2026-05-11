@@ -33,10 +33,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link LicenseVerifier} (08.01 Phase 3). The JWT roundtrip tests generate a
- * fresh RSA keypair per test class so unit-test correctness is not coupled to the bundled
- * license-public-key.pem (which rotates on operator key rotation). The bundled production PEM
- * is exercised separately by {@link #bundledPublicKeyParsesCleanly()} as a shape smoke test.
+ * Unit tests for {@link LicenseVerifier} (08.01 Phase 3). The JWT roundtrip tests generate a fresh
+ * RSA keypair per test class so unit-test correctness is not coupled to the bundled
+ * license-public-key.pem (which rotates on operator key rotation). The bundled production PEM is
+ * exercised separately by {@link #bundledPublicKeyParsesCleanly()} as a shape smoke test.
  */
 class LicenseVerifierTest {
 
