@@ -13,23 +13,22 @@ on every install (see D55.3).
 
 ```bash
 # Import the Aryamind release key (one-time setup).
-gpg --keyserver keys.openpgp.org --recv-keys {ARYAMIND_SIGNING_KEY_FINGERPRINT}
+gpg --keyserver keys.openpgp.org --recv-keys 4E31F70388F04EA8
+
+# Confirm the full fingerprint matches:
+#   92A0 F90D EC2F 81A2 58D2  5751 4E31 F703 88F0 4EA8
+gpg --fingerprint 4E31F70388F04EA8
 
 # Verify the detached signature against the jar.
 gpg --verify onde-cli-{version}.jar.asc onde-cli-{version}.jar
 ```
 
-The expected fingerprint for the Aryamind release key is documented in
-`../SIGNING_KEY.txt` at the root of this delivery package, and also in
-the public Onde technical spec §10.4. The two MUST match — if they do
-not, stop and contact Aryamind support before proceeding.
-
-> **Note for packaging.** The `{ARYAMIND_SIGNING_KEY_FINGERPRINT}`
-> placeholder is filled in at packaging time by the Store delivery
-> pipeline (per 08.01). The current release-key fingerprint is recorded
-> in `onde-protocol/docs/release-gpg-key.md`. Until the packaging
-> pipeline is in place (08.01 productisation lands post-launch), the
-> placeholder is documented so the template is unambiguous.
+The expected fingerprint for the Aryamind release key is recorded in
+`../SIGNING_KEY.txt` at the root of this delivery package, and is also
+published in the public Onde technical spec §10.4 plus
+[`onde-protocol/docs/release-gpg-key.md`](https://github.com/aryamind-tech/onde-protocol/blob/main/docs/release-gpg-key.md).
+All three sources MUST agree — if they do not, stop and contact Aryamind
+support at `support@onde.io` before proceeding.
 
 ## Installation
 

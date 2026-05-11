@@ -1,0 +1,72 @@
+Aryamind SARL — Onde Release Signing Key
+
+This delivery package is signed with the Aryamind release GPG key.
+Verify every artifact in this package against this key before trusting
+it on production infrastructure. The verification step is non-optional
+for anti-fraud evidence customers (per D55.3 / spec §10.2.1).
+
+Key details
+-----------
+Identity     : Aryamind SARL (Onde release signing key) <releases@aryamind.ma>
+Key ID       : 4E31F70388F04EA8
+Fingerprint  : 92A0 F90D EC2F 81A2 58D2  5751 4E31 F703 88F0 4EA8
+Algorithm    : RSA 4096
+Created      : 2026-05-07
+Expires      : 2031-05-06
+
+The same fingerprint is independently published at:
+
+  - https://github.com/aryamind-tech/onde-protocol/blob/main/docs/release-gpg-key.md
+  - Onde technical spec §10.4 (public spec at the spec-v3.0 tag)
+  - Public keyservers: keys.openpgp.org, keyserver.ubuntu.com
+
+All four sources MUST agree. If they do not, STOP — do not trust the
+package — and contact support@onde.io immediately.
+
+Quick verification
+------------------
+
+The public key is shipped with this delivery package at
+`aryamind-release-key.asc` (same directory as this file). Import it
+locally:
+
+    gpg --import aryamind-release-key.asc
+
+Confirm the imported key fingerprint matches the value above:
+
+    gpg --fingerprint 4E31F70388F04EA8
+
+Then verify each `.asc` detached signature against its target file. For
+example, for the standalone CLI jar in `cli/`:
+
+    gpg --verify cli/onde-cli-0.1.0.jar.asc cli/onde-cli-0.1.0.jar
+
+A successful verification ends with:
+
+    Good signature from "Aryamind SARL (Onde release signing key) <releases@aryamind.ma>"
+
+If the verification produces any other output — and especially if it
+reports "BAD signature" — STOP and contact support@onde.io.
+
+Optional: fetch from a keyserver instead of importing the bundled .asc
+---------------------------------------------------------------------
+
+You can fetch the public key directly from a public keyserver instead
+of relying on the copy shipped in this package:
+
+    gpg --keyserver keys.openpgp.org --recv-keys 4E31F70388F04EA8
+
+Then verify the fingerprint as above. Either path (bundled or
+keyserver-fetched) ends with the same key.
+
+Key rotation
+------------
+
+If Aryamind rotates the release signing key (planned or emergency), the
+new key fingerprint will be published at the three locations listed
+above and announced through the same delivery channel as the original
+key. The bundled `aryamind-release-key.asc` in subsequent delivery
+packages will be the new key.
+
+Until you have explicitly received a notice of rotation through your
+established Aryamind contact channel, trust ONLY the fingerprint above.
