@@ -43,9 +43,10 @@ import java.util.Objects;
  * that names the support contact ({@value #SUPPORT_CONTACT}).
  *
  * <p>The verification public key is bundled in {@code store-server} resources at {@value
- * #DEFAULT_PUBLIC_KEY_RESOURCE}. The placeholder PEM that ships with the source tree is replaced by
- * the operator at image-build time with the production Aryamind license-issuance public key (see
- * {@code EXECUTION_NOTES.md}).
+ * #DEFAULT_PUBLIC_KEY_RESOURCE}. As of Stage B §7 the bundled file is the production Aryamind
+ * license-issuance public key (RSA-4096), byte-for-byte identical with the file bundled in
+ * onde-witness; see {@code src/main/resources/license/README.txt} for the SHA-256 fingerprint
+ * and rotation procedure.
  *
  * <p>Mirror of the equivalent witness-server class shipped by 07.02 Phase 4. The witness and Store
  * verifiers are intentionally peers (no cross-repo dependency) until v0.2.0 promotes the pair into
