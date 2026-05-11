@@ -2,7 +2,12 @@
 
 Native verifiable event store with strong guarantees: cryptographic chain integrity, sync
 replication with fencing, exactly-once aggregation, causal ordering, and provable
-read-your-writes. The greenfield-build product of the Onde commercial layer.
+read-your-writes. The greenfield-build product of the Onde commercial layer — your event
+infrastructure with cryptographically defensible, tamper-evident integrity built in.
+
+Use Store when "we can prove what our records said at the time" is a core architectural
+requirement, not an audit-time bolt-on. Investigation, dispute resolution, regulator
+handoffs, and partner-integrity claims all run off the same chain-hashed, signed history.
 
 ## What this is
 
@@ -36,6 +41,15 @@ infrastructure; Store **is** your event infrastructure with verification built i
   `io.onde:store-server:0.1.0-SNAPSHOT`. The repo also publishes a parent POM
   (`io.onde:onde-store-parent`).
 
+## External time anchoring is default-enabled
+
+Per F-17 closure (D50.7-D50.12), Store enables external RFC 3161 time anchoring by default
+on first start, using bundled FreeTSA + DigiCert TSAs as defaults. Operators see a stderr
+notice on first start indicating the bundled defaults are active. Production deployments
+MUST configure their contracted TSA via `timeAnchoring.tsaUrl` in `store.yaml` before
+going live — bundled defaults are best-effort placeholders, not service-level commitments.
+TSA-selection guidance lives in the operations playbook §10.4.
+
 ## Pilots
 
 Pilot/initial license is €50-100K for a focused engagement that delivers a working
@@ -44,11 +58,15 @@ Pilot/initial license is €50-100K for a focused engagement that delivers a wor
 
 ## Documentation
 
-- (post-prompt 08.02) [`docs/store-deployment-guide.md`](docs/store-deployment-guide.md) —
-  end-to-end deployment guide for customer engineers
-- (post-prompt 08.03) [`docs/store-operations-runbook.md`](docs/store-operations-runbook.md) —
-  day-2 operations runbook (incidents, restarts, rebuilds)
-- (post-prompt 08.04) `docs/observability/` — metrics, logs, traces, dashboards
+- [`docs/deployment.md`](docs/deployment.md) — end-to-end deployment guide for customer
+  engineers (per prompt 08.02 / 11)
+- [`docs/operations.md`](docs/operations.md) — day-2 operations runbook (incidents,
+  restarts, rebuilds; per prompt 08.03 / 12)
+- [`docs/observability/`](docs/observability) — metrics, logs, traces, dashboards (per
+  prompt 08.04 / 13)
+- [`docs/pkcs11-setup.md`](docs/pkcs11-setup.md) — hardware-backed signing setup (D52)
+- [`docs/delivery-package/`](docs/delivery-package) — private direct-delivery package layout
+  for paying customers
 - The [Onde meta-repo](https://github.com/aryamind-tech/onde) hosts the technical
   specification (`docs/onde_technical_spec_v2.3.docx`) and the architecture overview
 
