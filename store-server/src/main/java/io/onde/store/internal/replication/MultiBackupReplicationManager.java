@@ -117,6 +117,16 @@ public final class MultiBackupReplicationManager
      */
     private final ExecutorService fanoutExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+    /**
+     * mTLS-enabled replication channel credentials. When non-null, every per-backup {@link
+     * ManagedChannel} opened via {@link #channelFor(String)} attaches this {@link
+     * io.grpc.netty.shaded.io.netty.handler.ssl.SslContext} (built via {@code
+     * MtlsHandshake.clientContext()}). When null, the manager falls back to {@code usePlaintext()}
+     * and emits a once-per-process stderr notice — appropriate for development clusters; risky for
+     * production. D46 / LAUNCH.06 Item 1.
+     */
+    private final io.grpc.netty.shaded.io.netty.handler.ssl.SslContext replicationSslContext;
+
     private volatile boolean closed;
 
     public static Builder builder() {
@@ -130,13 +140,15 @@ public final class MultiBackupReplicationManager
             Duration replicationTimeout,
             Duration gracePeriod,
             ActiveSetManager activeSetManager,
-            MeterRegistry meterRegistry) {
+            MeterRegistry meterRegistry,
+            io.grpc.netty.shaded.io.netty.handler.ssl.SslContext replicationSslContext) {
         this.cas = cas;
         this.producerId = producerId;
         this.shardId = shardId;
         this.replicationTimeout = replicationTimeout;
         this.gracePeriod = gracePeriod;
         this.activeSetManager = activeSetManager;
+        this.replicationSslContext = replicationSslContext;
         MeterRegistry registry = meterRegistry != null ? meterRegistry : new SimpleMeterRegistry();
         this.metadataWriteSuccess =
                 Counter.builder("onde.metadata.active_set.write.success")
@@ -491,11 +503,43 @@ public final class MultiBackupReplicationManager
         fanoutExecutor.shutdownNow();
     }
 
-    private static ManagedChannel channelFor(String endpoint) {
+    // Package-private for testability — MultiBackupReplicationManagerSslContextTest
+    // asserts that an mTLS-configured manager produces a TLS-equipped channel while a
+    // null-sslContext manager produces a plaintext channel + emits the stderr notice.
+    ManagedChannel channelFor(String endpoint) {
         // Endpoints arrive as "host:port". gRPC's NettyChannelBuilder can take either an
         // explicit host+port or the combined target string — using forTarget() keeps the
         // parsing in one place and matches the format we publish via registerNodeEndpoint.
-        return NettyChannelBuilder.forTarget(endpoint).usePlaintext().build();
+        NettyChannelBuilder builder = NettyChannelBuilder.forTarget(endpoint);
+        if (replicationSslContext != null) {
+            // mTLS-enabled cluster: present the local node cert and verify the peer's cert
+            // through the NodeTrustStore-backed trust manager (same SslContext primitives the
+            // server side uses via MtlsHandshake.clientContext()). D46 / LAUNCH.06 Item 1.
+            return builder.sslContext(replicationSslContext).build();
+        }
+        // tlsEnabled=false → plaintext fallback. Mirrors the OndeNodeServer.start() server-side
+        // stderr notice so a production deployment doesn't accidentally launch unencrypted
+        // replication. The notice fires once per process via the static once-only latch.
+        warnPlaintextReplicationOnce();
+        return builder.usePlaintext().build();
+    }
+
+    /**
+     * Process-wide once-only stderr notice when a replication channel is opened in plaintext.
+     * Matches the OndeNodeServer.start() server-side `[mtls]` notice idiom so operators see a
+     * single coordinated warning rather than per-backup spam.
+     */
+    private static final java.util.concurrent.atomic.AtomicBoolean PLAINTEXT_NOTICE_FIRED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static void warnPlaintextReplicationOnce() {
+        if (PLAINTEXT_NOTICE_FIRED.compareAndSet(false, true)) {
+            System.err.println(
+                    "[mtls] replication channel opened in PLAINTEXT — replicationSslContext was"
+                            + " not provided to MultiBackupReplicationManager.Builder.sslContext(...)."
+                            + " Production deployments should pass MtlsHandshake.clientContext() so"
+                            + " inter-node replication is encrypted end-to-end.");
+        }
     }
 
     /** One backup's worth of state — a node id, its endpoint, and the GPM driving it. */
@@ -520,6 +564,7 @@ public final class MultiBackupReplicationManager
         private Duration gracePeriod = DEFAULT_GRACE_PERIOD;
         private ActiveSetManager activeSetManager;
         private MeterRegistry meterRegistry;
+        private io.grpc.netty.shaded.io.netty.handler.ssl.SslContext replicationSslContext;
 
         public Builder cas(CasStore cas) {
             this.cas = cas;
@@ -573,6 +618,18 @@ public final class MultiBackupReplicationManager
             return this;
         }
 
+        /**
+         * Attach the mTLS {@code SslContext} used for every per-backup replication channel opened
+         * by this manager. Pass {@code MtlsHandshake.clientContext()} for production clusters; pass
+         * {@code null} (the default) for development / test deployments that run plaintext. Leaving
+         * this unset on a production cluster will fire a one-time stderr notice at first channel
+         * open. D46 / LAUNCH.06 Item 1.
+         */
+        public Builder sslContext(io.grpc.netty.shaded.io.netty.handler.ssl.SslContext ctx) {
+            this.replicationSslContext = ctx;
+            return this;
+        }
+
         public MultiBackupReplicationManager build() {
             Objects.requireNonNull(cas, "cas");
             Objects.requireNonNull(producerId, "producerId");
@@ -583,7 +640,8 @@ public final class MultiBackupReplicationManager
                     replicationTimeout,
                     gracePeriod,
                     activeSetManager,
-                    meterRegistry);
+                    meterRegistry,
+                    replicationSslContext);
         }
     }
 }
