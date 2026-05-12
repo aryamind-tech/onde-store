@@ -234,18 +234,23 @@ them, operators must construct the MBRM with an explicit registry handle.
 
 ## JVM / process metrics
 
-Onde Store does NOT bind Micrometer's standard JVM binders
-(`JvmMemoryMetrics`, `JvmGcMetrics`, `ProcessorMetrics`, `JvmThreadMetrics`,
-…) at v0.1.0. The `SimpleMeterRegistry` is started bare. If you want JVM
-observability, attach the binders during your Prometheus-exporter wiring
-(Option A above):
+**LAUNCH.07 Gap 11.1 — bound by default at v0.1.0.** Both
+`OndeNodeServer.start()` and `BackupNodeServer.start()` bind
+Micrometer's standard JVM + system binders into the bundled
+`SimpleMeterRegistry`:
 
-```java
-new JvmMemoryMetrics().bindTo(prom);
-new JvmGcMetrics().bindTo(prom);
-new ProcessorMetrics().bindTo(prom);
-new JvmThreadMetrics().bindTo(prom);
-```
+- `JvmMemoryMetrics` — heap + non-heap usage by area
+- `JvmGcMetrics` — pause counts, allocation rate, promotion
+- `JvmThreadMetrics` — daemon / non-daemon / peak / live counts
+- `ClassLoaderMetrics` — loaded / unloaded class counts
+- `ProcessorMetrics` — CPU usage (process + system) + load average
+- `UptimeMetrics` — JVM start time + uptime
+
+When the operator wires a Prometheus exporter (Option A above),
+these metrics surface under the standard `jvm_*` / `process_*` /
+`system_*` names that every Java service is expected to expose.
+No additional code change is needed during exporter wiring — the
+binders are already attached to the registry the exporter scrapes.
 
 ---
 

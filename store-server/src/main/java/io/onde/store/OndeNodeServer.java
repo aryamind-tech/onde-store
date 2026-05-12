@@ -396,6 +396,16 @@ public final class OndeNodeServer implements AutoCloseable {
         // make startup slow. The metric is the operator-visible signal; the warn log surfaces
         // the first missing hash for triage.
         MeterRegistry meterRegistry = new SimpleMeterRegistry();
+        // JVM-level binders (LAUNCH.07 Gap 11.1). Every Java service is expected to expose
+        // GC pause counts, heap usage, thread counts, classloader counts, and CPU/uptime
+        // gauges. The binders are free (Micrometer-bundled, no extra deps); not binding them
+        // forces operators to glue together JMX or write their own bindings.
+        new io.micrometer.core.instrument.binder.jvm.JvmGcMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.jvm.JvmMemoryMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.jvm.JvmThreadMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.jvm.ClassLoaderMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.system.ProcessorMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.system.UptimeMetrics().bindTo(meterRegistry);
         BackupNodeServer.registerHlcMetrics(meterRegistry, clock, config.nodeId());
         int initialGapCount =
                 producer.findEventsMissingActiveSetMetadata(

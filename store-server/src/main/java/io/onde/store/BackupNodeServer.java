@@ -162,6 +162,15 @@ public final class BackupNodeServer implements AutoCloseable {
                         .start();
 
         MeterRegistry meterRegistry = new SimpleMeterRegistry();
+        // JVM-level binders (LAUNCH.07 Gap 11.1). Mirrors OndeNodeServer.start() so primary
+        // and backup expose the same JVM-observability surface — GC, heap, threads,
+        // classloaders, CPU, uptime.
+        new io.micrometer.core.instrument.binder.jvm.JvmGcMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.jvm.JvmMemoryMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.jvm.JvmThreadMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.jvm.ClassLoaderMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.system.ProcessorMetrics().bindTo(meterRegistry);
+        new io.micrometer.core.instrument.binder.system.UptimeMetrics().bindTo(meterRegistry);
         diskSpaceGuard.registerMetrics(meterRegistry, config.nodeId());
         nodeHealth.registerMetrics(meterRegistry, config.nodeId());
         registerHlcMetrics(meterRegistry, clock, config.nodeId());
