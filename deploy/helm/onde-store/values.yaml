@@ -41,8 +41,25 @@ resources:
     cpu: "2"
     memory: "4Gi"
 
-# -- Per-node persistent volume claim. RocksDB lives here; dimensioned
-#    for 30 days of retention at the pilot ingest rate.
+# -- Per-pod persistent volume claim. The Store chain (RocksDB column
+#    families, segment files, node-trust log, signing key material)
+#    lives at /var/onde inside the pod and MUST survive pod restart.
+#    The chart wires this via StatefulSet.volumeClaimTemplates so each
+#    pod gets a stable PVC that follows the pod's stable identity
+#    (onde-store-0 → data-onde-store-0, etc.).
+#
+#    Pre-LAUNCH.07 the chart silently used emptyDir regardless of these
+#    values — pod restart wiped the chain. See LAUNCH.07 Gap 7.1.
+#
+#    `storageClass: ""` falls back to the cluster's default storage
+#    class. Set explicitly when policy requires a specific class
+#    (e.g., "gp3-encrypted", "fast-ssd").
+#
+#    Sizing: plan ~30 days of retention at the customer's ingest rate
+#    with RocksDB write amplification headroom (~3×). 100 GiB is a
+#    pilot-scale default; production deployments should pin this
+#    deliberately. Online volume expansion is available when the CSI
+#    driver supports it (true on most managed cloud providers).
 persistence:
   enabled: true
   storageClass: ""

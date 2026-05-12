@@ -15,7 +15,7 @@ deploy/
 │   └── entrypoint.sh       <- env-driven java -jar wrapper
 ├── docker-compose.yml      <- 3-node single-machine cluster (dev / pilot)
 ├── helm/
-│   └── onde-store/         <- minimal Helm chart (Deployment, Service, ConfigMap)
+│   └── onde-store/         <- Helm chart (StatefulSet + per-pod PVC, Service, ConfigMap)
 ├── observability/
 │   └── prometheus-rules.yaml <- replication-lag, disk-usage, node-down alerts
 └── systemd/

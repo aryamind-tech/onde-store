@@ -1,17 +1,30 @@
 # Copyright (c) 2026 Aryamind SARL. All rights reserved.
 #
-# 08.01 Phase 4 — minimal Deployment for the Store node. Operators who
-# need stable identities or per-node PVCs should override this with a
-# StatefulSet (template will land in 08.02). The v0.1.0 chart keeps the
-# surface small: Deployment + Service + ConfigMap is enough for a
-# single-region pilot per the 08.01 acceptance criteria.
+# LAUNCH.07 Gap 7.1 — converted Deployment → StatefulSet so that
+# persistence.size / storageClass actually take effect via
+# volumeClaimTemplates. The prior chart silently used emptyDir,
+# which meant pod restart (OOM, node drain, version upgrade) wiped
+# the local chain state. Onde's chain is per-node authoritative under
+# replication — losing a pod's data on restart broke the durability
+# contract.
+#
+# StatefulSet additionally gives:
+#   - Stable network identities (onde-store-0, onde-store-1, …) that
+#     match `--node-id` derivation via the downward API.
+#   - Stable per-pod PVCs that survive pod replacement.
+#   - Ordered pod startup, useful for primary election (etcd CAS at
+#     gen=1 lands on store-0 first).
+#
+# Headless Service (see service.yaml; clusterIP: None) already in place
+# — required for StatefulSet peer DNS resolution.
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: {{ include "onde-store.fullname" . }}
   labels:
     {{- include "onde-store.labels" . | nindent 4 }}
 spec:
+  serviceName: {{ include "onde-store.fullname" . }}
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
@@ -73,10 +86,6 @@ spec:
         - name: config
           configMap:
             name: {{ include "onde-store.fullname" . }}-config
-        {{- if .Values.persistence.enabled }}
-        - name: data
-          emptyDir: {}
-        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -89,3 +98,19 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+  {{- if .Values.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "onde-store.selectorLabels" . | nindent 10 }}
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- if .Values.persistence.storageClass }}
+        storageClassName: {{ .Values.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size | quote }}
+  {{- end }}

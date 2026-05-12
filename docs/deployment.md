@@ -294,10 +294,17 @@ Single-host limitations:
 
 ## Phase 5 — Kubernetes (Helm chart)
 
-The shipped chart at [`deploy/helm/onde-store/`](../deploy/helm/onde-store/) is the
-minimal v0.1.0 surface: a `Deployment`, a headless `Service`, and a forward-compatible
-`ConfigMap`. Ingress, HPA, PDB, and the StatefulSet conversion are deliberately
-deferred — they land once the operator-driven Kubernetes spec stabilises.
+The shipped chart at [`deploy/helm/onde-store/`](../deploy/helm/onde-store/) is a
+`StatefulSet`, a headless `Service`, a `ConfigMap`, and per-pod
+`volumeClaimTemplates`. Ingress, HPA, and PDB are deliberately deferred — they
+land once the operator-driven Kubernetes spec stabilises.
+
+> **LAUNCH.07 Gap 7.1 — fixed.** Pre-launch the chart used an `emptyDir`
+> volume regardless of `persistence` values, which silently destroyed the
+> chain on pod restart. The chart now wires a real PVC per pod via
+> `volumeClaimTemplates`; `persistence.size` and `persistence.storageClass`
+> from `values.yaml` take effect. Pod replacement (drain, version upgrade,
+> OOM kill) preserves the per-node chain state.
 
 ```bash
 # 1. Pre-create the license-key secret
@@ -332,7 +339,7 @@ The most-tuned values (full list in
 
 ### Anti-affinity and PDB (operator overrides)
 
-The shipped chart's `Deployment` does **not** include pod anti-affinity by default —
+The shipped chart's `StatefulSet` does **not** include pod anti-affinity by default —
 operators are expected to add it via `--set affinity=...` or a values override. Sample:
 
 ```yaml
@@ -349,13 +356,15 @@ The same applies to `PodDisruptionBudget` — add one with `minAvailable: 2` so
 `kubectl drain` cannot evict a quorum-breaking number of pods at once. Both land as
 chart defaults in a future release.
 
-> **Why Deployment, not StatefulSet?** v0.1.0 keeps the chart minimal; node identity
-> is currently derived from the Pod name via the downward API
-> (`ONDE_STORE_NODE_ID = metadata.name`) and the in-pod key file is recreated from the
-> mounted secret on each boot. The StatefulSet conversion (with stable
-> per-pod PVCs and ordinal-based identities) lands once the operator-driven Kubernetes
-> spec stabilises. Customers running multi-AZ today should add the anti-affinity rule
-> above to ensure pods land on different nodes.
+> **Why StatefulSet?** Onde Store is stateful per pod: each replica owns
+> its own chain segments, RocksDB column families, signing key, and TOFC
+> trust log. The StatefulSet shape gives stable network identities
+> (`onde-store-0`, `onde-store-1`, …) that match `ONDE_STORE_NODE_ID`
+> via the downward API, and stable per-pod PVCs that survive pod
+> replacement. The headless `Service` (`clusterIP: None`) backs
+> peer-to-peer DNS resolution required for replication. Customers running
+> multi-AZ should add the anti-affinity rule above to ensure pods land on
+> different nodes.
 
 ---
 
