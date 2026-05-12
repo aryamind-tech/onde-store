@@ -311,6 +311,70 @@ stop the cluster, restore each node from the pre-upgrade backup (§2), then rest
 
 ---
 
+## 3.5. Primary node recovery
+
+⏱️ Use this section when the current primary crashes and you need to
+understand what happens next.
+
+### What happens automatically
+
+Onde's cluster failover is etcd-driven. When the primary stops sending
+heartbeats:
+
+1. The phi-accrual failure detector on each backup trips (configurable;
+   default ~5s).
+2. Backups race to acquire primary ownership via etcd CAS on the
+   generation counter. Exactly one wins.
+3. The winning backup installs the lifecycle-event emitter (F-8
+   sequencing — emitter BEFORE the `promoted=true` flag flip) and
+   starts accepting client writes.
+4. Producer SDK reconnects to the new primary on its next write
+   attempt; in-process SDK callers see no break because the
+   `ProducerContext` is local.
+
+This happens in under 5s on a healthy cluster and does NOT require
+operator action.
+
+### What does NOT happen automatically
+
+**The crashed node's role state is in-memory only.** When the crashed
+process restarts (orchestrator brings it back, you `systemctl start`
+it, etc.), it rejoins as a **follower** regardless of whether it was
+the primary before the crash. etcd is the authoritative source of
+cluster role; the rejoining process consults etcd at startup and
+defers to whoever owns the current generation.
+
+This is by design. Persisting `promoted` state locally would introduce
+a second source of truth that has to reconcile with etcd on every
+restart — adding complexity for no operational gain. etcd CAS is
+already authoritative; the in-memory `promoted` flag mirrors etcd
+state, not the other way around.
+
+### Should you re-promote the recovered node?
+
+Usually no. The cluster has already picked a new primary; the recovered
+node is performing replication work as a follower without operator
+intervention. Forcing primary ownership back to the recovered node
+requires a manual step and provides no correctness or performance
+benefit. Let the cluster decide.
+
+If you do need to force re-promotion for some operational reason (e.g.
+returning to a preferred primary host after maintenance), the path is
+to stop the current primary; the recovered node then races etcd CAS
+with the third node and may win the next promotion.
+
+### When does the operator need to act?
+
+- All 3 nodes crash (total cluster loss) → §14 below.
+- Cluster fails to elect a new primary within 30s → §11 (Network
+  partition / split-brain) — usually indicates a partitioned etcd or
+  a quorum-breaking peer outage, not a Onde defect.
+- Producer reports persistent `WriteUnavailableException` → primary
+  may be elected but unhealthy; check §13 health endpoints on the
+  new primary.
+
+---
+
 ## 4. Replacing a failed node
 
 ⏱️ Use this procedure when a node's hardware fails or it must be permanently replaced.
@@ -659,6 +723,129 @@ healthy — re-investigate before declaring all-clear.
 | Log rotation / aggregation                    | continuous         | Handled by the container engine + your log aggregator; no Onde-side action needed |
 | Trust-log audit                               | per-incident       | After any node identity change, verify `<dataDir>/node-trust/` matches the expected peer set |
 | Verify backups can be restored                | quarterly          | §2 on a non-production host; full restore + write round-trip |
+
+---
+
+## 14.5. Total cluster recovery from cold backup
+
+⚠️ Catastrophic-loss procedure. Use when all 3 nodes are destroyed
+simultaneously (datacenter loss, malicious destruction, ransomware
+encrypting every replica, etc.). Restore the cluster from offline
+backups stored in external object storage.
+
+This is NOT the same as §2 (single-node restore from backup):
+single-node restore relies on the surviving 2 nodes to refill the
+restored node via replication. Total cluster loss has no surviving
+peer — recovery starts from cold backups alone.
+
+### Prerequisites
+
+- Offline backups exist in external object storage per §1 (Backup
+  procedure). Confirm before proceeding by listing the backup vault:
+  `aws s3 ls s3://customer-onde-backups/$(date -u +%Y/%m/)/`
+- Replacement hardware/instances provisioned, reachable from each
+  other on the expected ports (default `9090` between nodes).
+- Operator has access to:
+  - License JWT (`WITNESS_LICENSE_KEY` / `STORE_LICENSE_KEY` env)
+  - Per-node signing-key passphrase (file-backed) or PKCS#11 PIN
+  - External storage credentials (`aws s3 cp` or equivalent)
+
+### Procedure
+
+```bash
+# 1. Provision 3 fresh hosts. Pick stable hostnames (store-1 /
+#    store-2 / store-3) — they must match the peer addresses the
+#    surviving cluster will publish via etcd.
+
+# 2. Stand up a FRESH etcd cluster. The pre-loss etcd state is gone;
+#    the cluster will rebuild generation counters from gen=1.
+
+# 3. Restore each node's data directory from the latest cold
+#    backup tarball (parallel across the 3 hosts). Use §2 (Restore
+#    from backup) on each host. Same backup-window tarball per node
+#    so the chain heads are aligned at restore time.
+
+# 4. Designate one node as the initial primary. Pick whichever
+#    node's backup is most recent (`tar tzf $BACKUP | head` shows
+#    the snapshot HLC); ties → lexicographic node-id.
+
+# 5. Start ONLY the designated primary first. Confirm it boots
+#    cleanly and the chain replays from disk without RocksDB
+#    corruption errors:
+sudo systemctl start onde-store.service
+journalctl -u onde-store -n 200 -f
+# Expect: "[license] verified", "starting in BACKUP role" (every
+# Store boots as backup; the next step makes it primary).
+
+# 6. Initial primary takes etcd-CAS ownership at gen=1. With no
+#    competing peers running yet the CAS succeeds without contest.
+#    If a bootstrap-primary CLI command isn't available, write the
+#    etcd primary record directly:
+etcdctl put /onde/primary/$PRODUCER_ID \
+    '{"nodeId":"store-1","generation":1}'
+
+# 7. Verify chain integrity on the restored primary BEFORE
+#    accepting writes. Walk the chain from GENESIS forward and
+#    confirm signatures + Merkle proofs hold:
+onde query --producer-id=$PRODUCER_ID --json | jq '.events | length'
+# Spot-check using the verify CLI on an exported .owp range
+# (see customer-success/shared/forensic-replay.md for the
+# query → verify workflow). Expect chain integrity green.
+# If FAILED → the cold backup is corrupt and the next-latest
+# backup must be tried.
+
+# 8. Start the other 2 nodes as backups. Each registers in etcd and
+#    the primary's MultiBackupReplicationManager picks them up. Per
+#    D46.2 TOFC each pair re-establishes mTLS trust on first
+#    connect (with `clusterJoinAllowed=true`).
+sudo systemctl start onde-store.service   # on store-2, store-3
+journalctl -u onde-store -n 200 -f
+
+# 9. Confirm cluster reaches HEALTHY:
+#    - On the primary: onde_cluster_healthy_backup_count == 2
+#    - On each backup: chain head matches primary's head (allow
+#      for replication lag during catch-up)
+#    - Per-node TOFC trust log under /var/onde/node-trust/ contains
+#      entries for both peers
+ls /var/onde/node-trust/
+
+# 10. Smoke test: produce 100 events through the primary, verify
+#     both backups receive via replication, and verify the chain
+#     end-to-end.
+
+# 11. Resume normal operations. Notify pilot customers; if there's
+#     a chain gap between the last cold backup and the loss event,
+#     customers need to re-produce events from that window.
+```
+
+### Post-recovery validation
+
+- Cross-impl verification: run `onde-verify-python` against an
+  `.owp` export and confirm byte-identical PASS verdict with the
+  Java verifier — proves no subtle corruption during the restore
+  + re-bootstrap cycle.
+- Trust-log replay on each node: 2 peer entries per node (3 nodes
+  × 2 peers = 6 entries total across the cluster).
+- Smoke test: 100 events through the primary; every event achieves
+  REGIONAL durability per §13 D.
+
+### What customers lose
+
+Cold-backup restore loses any events written between the last
+backup and the loss event. Use §1 backup cadence to bound this
+window — daily rotation means up to 24h of data potentially gone.
+This is a tradeoff customers must accept under the v0.1.0
+single-region operational model; multi-region replication (out of
+scope per `deployment.md`) is the v0.2.0+ path to RPO=0.
+
+**Customer-disclosure framing for pilot scoping:**
+
+- v0.1.0 RPO is bounded by backup cadence (daily default → ≤24h).
+- v0.1.0 RTO is bounded by §2 single-node restore time (~10-15 min)
+  plus the cluster-rebootstrap procedure above (~30-45 min for a
+  fresh etcd + 3-node bring-up).
+- Customers with stricter RPO/RTO requirements should defer to the
+  multi-region post-MVP roadmap.
 
 ---
 
