@@ -787,7 +787,7 @@ etcdctl put /onde/primary/$PRODUCER_ID \
 # 7. Verify chain integrity on the restored primary BEFORE
 #    accepting writes. Walk the chain from GENESIS forward and
 #    confirm signatures + Merkle proofs hold:
-onde query --producer-id=$PRODUCER_ID --json | jq '.events | length'
+onde query --data-dir=/var/onde --producer=$PRODUCER_ID --json | jq '.events | length'
 # Spot-check using the verify CLI on an exported .owp range
 # (see customer-success/shared/forensic-replay.md for the
 # query → verify workflow). Expect chain integrity green.
