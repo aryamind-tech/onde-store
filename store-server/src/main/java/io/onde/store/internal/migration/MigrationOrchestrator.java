@@ -13,6 +13,7 @@ package io.onde.store.internal.migration;
 import com.google.protobuf.ByteString;
 import io.grpc.ManagedChannel;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import io.grpc.stub.StreamObserver;
 import io.onde.proto.coordination.PrimaryRecord;
 import io.onde.proto.migration.MigrationProgress;
@@ -88,6 +89,22 @@ public final class MigrationOrchestrator {
     private final String thisNodeId;
     private final int shardId;
 
+    /**
+     * mTLS-enabled client-side credentials applied to the per-migration gRPC channel opened to the
+     * target node. When non-null, {@link #openChannel(String)} attaches this {@link SslContext}
+     * (built via {@code MtlsHandshake.clientContext()}). When null, the orchestrator falls back to
+     * {@code usePlaintext()} and emits a once-per-process stderr notice — appropriate for
+     * development clusters; risky in production where migration carries full segment payloads
+     * across the cluster network. LAUNCH.07 Gap 1.1 mirrors LAUNCH.06 Item 1's MBRM idiom.
+     */
+    private final SslContext migrationSslContext;
+
+    /**
+     * Plaintext-fallback constructor preserved for tests that don't exercise the mTLS path. New
+     * production wiring should use the {@link #MigrationOrchestrator(CoordinationStore,
+     * OndeNodeServiceImpl, ProducerContext, MigrationRegistry, String, int, SslContext)} variant
+     * with the cluster's client-side mTLS context.
+     */
     public MigrationOrchestrator(
             CoordinationStore etcd,
             OndeNodeServiceImpl nodeService,
@@ -95,12 +112,24 @@ public final class MigrationOrchestrator {
             MigrationRegistry registry,
             String thisNodeId,
             int shardId) {
+        this(etcd, nodeService, producer, registry, thisNodeId, shardId, null);
+    }
+
+    public MigrationOrchestrator(
+            CoordinationStore etcd,
+            OndeNodeServiceImpl nodeService,
+            ProducerContext producer,
+            MigrationRegistry registry,
+            String thisNodeId,
+            int shardId,
+            SslContext migrationSslContext) {
         this.etcd = Objects.requireNonNull(etcd, "etcd");
         this.nodeService = Objects.requireNonNull(nodeService, "nodeService");
         this.producer = Objects.requireNonNull(producer, "producer");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.thisNodeId = Objects.requireNonNull(thisNodeId, "thisNodeId");
         this.shardId = shardId;
+        this.migrationSslContext = migrationSslContext;
     }
 
     /**
@@ -408,7 +437,11 @@ public final class MigrationOrchestrator {
         return eventCount;
     }
 
-    private static ManagedChannel openChannel(String endpoint) {
+    // Package-private for testability — MigrationOrchestratorSslContextTest asserts that an
+    // mTLS-configured orchestrator produces a TLS-equipped channel while a null-sslContext
+    // orchestrator produces a plaintext channel + emits the stderr notice exactly once per
+    // process. LAUNCH.07 Gap 1.1.
+    ManagedChannel openChannel(String endpoint) {
         // endpoint is "host:port" — split and use NettyChannelBuilder.forAddress for parity with
         // the rest of the server's gRPC clients.
         int colon = endpoint.lastIndexOf(':');
@@ -422,7 +455,38 @@ public final class MigrationOrchestrator {
         } catch (NumberFormatException e) {
             throw new MigrationFailure("invalid target endpoint port: " + endpoint, e);
         }
-        return NettyChannelBuilder.forAddress(host, port).usePlaintext().build();
+        NettyChannelBuilder builder = NettyChannelBuilder.forAddress(host, port);
+        if (migrationSslContext != null) {
+            // mTLS-enabled cluster: present the local node cert and verify the peer's cert
+            // through the NodeTrustStore-backed trust manager (same SslContext primitives the
+            // server side uses via MtlsHandshake.clientContext()). Migration carries full segment
+            // payloads → MUST be encrypted end-to-end in production. LAUNCH.07 Gap 1.1.
+            return builder.sslContext(migrationSslContext).build();
+        }
+        // tlsEnabled=false → plaintext fallback. Mirrors the MultiBackupReplicationManager
+        // server-side `[mtls]` notice idiom so a production deployment doesn't accidentally
+        // launch unencrypted migration. The notice fires once per process via the static
+        // once-only latch.
+        warnPlaintextMigrationOnce();
+        return builder.usePlaintext().build();
+    }
+
+    /**
+     * Process-wide once-only stderr notice when a migration channel is opened in plaintext. Matches
+     * the {@code MultiBackupReplicationManager} server-side {@code [mtls]} notice idiom so
+     * operators see a single coordinated warning rather than per-migration spam.
+     */
+    private static final java.util.concurrent.atomic.AtomicBoolean PLAINTEXT_NOTICE_FIRED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static void warnPlaintextMigrationOnce() {
+        if (PLAINTEXT_NOTICE_FIRED.compareAndSet(false, true)) {
+            System.err.println(
+                    "[mtls] migration channel opened in PLAINTEXT — migrationSslContext was not"
+                            + " provided to MigrationOrchestrator. Production deployments should"
+                            + " pass MtlsHandshake.clientContext() so inter-node migration traffic"
+                            + " (segment payloads + transfer headers) is encrypted end-to-end.");
+        }
     }
 
     private static void emit(

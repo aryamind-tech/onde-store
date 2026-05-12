@@ -10,6 +10,7 @@
  */
 package io.onde.store.internal.migration;
 
+import io.grpc.netty.shaded.io.netty.handler.ssl.SslContext;
 import io.grpc.stub.StreamObserver;
 import io.onde.proto.migration.MigrationProgress;
 import io.onde.proto.migration.MigrationRequest;
@@ -65,6 +66,16 @@ public final class OndeMigrationServiceImpl
     private final int shardId;
     private final Path stagingRoot;
 
+    /**
+     * Client-side mTLS context propagated to each per-migration {@link MigrationOrchestrator} so
+     * that the source-side outbound gRPC channel to the target node is encrypted. Built via {@code
+     * MtlsHandshake.clientContext()} on the same handshake the server-side serverContext was built
+     * from. Null on tlsEnabled=false clusters; orchestrator emits a once-per-process stderr notice
+     * in that case. LAUNCH.07 Gap 1.1 mirrors LAUNCH.06 Item 1 (MBRM).
+     */
+    private final SslContext migrationSslContext;
+
+    /** Plaintext-fallback constructor preserved for tests. */
     public OndeMigrationServiceImpl(
             CoordinationStore etcd,
             OndeNodeServiceImpl nodeService,
@@ -73,6 +84,18 @@ public final class OndeMigrationServiceImpl
             String thisNodeId,
             int shardId,
             Path stagingRoot) {
+        this(etcd, nodeService, producer, registry, thisNodeId, shardId, stagingRoot, null);
+    }
+
+    public OndeMigrationServiceImpl(
+            CoordinationStore etcd,
+            OndeNodeServiceImpl nodeService,
+            ProducerContext producer,
+            MigrationRegistry registry,
+            String thisNodeId,
+            int shardId,
+            Path stagingRoot,
+            SslContext migrationSslContext) {
         this.etcd = Objects.requireNonNull(etcd, "etcd");
         this.nodeService = Objects.requireNonNull(nodeService, "nodeService");
         this.producer = Objects.requireNonNull(producer, "producer");
@@ -80,6 +103,7 @@ public final class OndeMigrationServiceImpl
         this.thisNodeId = Objects.requireNonNull(thisNodeId, "thisNodeId");
         this.shardId = shardId;
         this.stagingRoot = Objects.requireNonNull(stagingRoot, "stagingRoot");
+        this.migrationSslContext = migrationSslContext;
     }
 
     // -------------------------------------------------------------------------
@@ -90,7 +114,13 @@ public final class OndeMigrationServiceImpl
     public void migrate(MigrationRequest request, StreamObserver<MigrationProgress> response) {
         MigrationOrchestrator orch =
                 new MigrationOrchestrator(
-                        etcd, nodeService, producer, registry, thisNodeId, shardId);
+                        etcd,
+                        nodeService,
+                        producer,
+                        registry,
+                        thisNodeId,
+                        shardId,
+                        migrationSslContext);
         orch.run(request, response);
     }
 

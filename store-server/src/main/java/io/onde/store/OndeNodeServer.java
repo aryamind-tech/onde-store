@@ -288,6 +288,11 @@ public final class OndeNodeServer implements AutoCloseable {
         // SslContext for the gRPC server. When tlsEnabled=false we proceed plaintext but warn so
         // production deployments don't accidentally launch unencrypted.
         io.grpc.netty.shaded.io.netty.handler.ssl.SslContext sslContext = null;
+        // Client-side context for outbound intra-cluster gRPC channels (replication via MBRM,
+        // migration via OndeMigrationServiceImpl). Built from the same MtlsHandshake as the
+        // server-side context so both sides present the same node identity. LAUNCH.07 Gap 1.1
+        // wired the migration path; replication path was LAUNCH.06 Item 1.
+        io.grpc.netty.shaded.io.netty.handler.ssl.SslContext clientSslContext = null;
         io.onde.store.internal.crypto.NodeTrustStore trustStore = null;
         if (config.tlsEnabled()) {
             try {
@@ -308,6 +313,7 @@ public final class OndeNodeServer implements AutoCloseable {
                         io.onde.store.internal.crypto.MtlsHandshake.create(
                                 certManager, trustStore, tlsCfg, config.nodeId());
                 sslContext = handshake.serverContext();
+                clientSslContext = handshake.clientContext();
             } catch (java.io.IOException e) {
                 throw new IOException(
                         "mTLS preflight failed for node "
@@ -458,7 +464,8 @@ public final class OndeNodeServer implements AutoCloseable {
                             migrationRegistry,
                             config.nodeId(),
                             config.shardId(),
-                            stagingRoot);
+                            stagingRoot,
+                            clientSslContext);
         }
 
         Server grpcServer;
