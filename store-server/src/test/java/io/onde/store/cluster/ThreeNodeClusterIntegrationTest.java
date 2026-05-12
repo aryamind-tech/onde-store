@@ -1261,6 +1261,176 @@ class ThreeNodeClusterIntegrationTest {
     }
 
     // -------------------------------------------------------------------------
+    // LAUNCH.06 Item 7 — in-JVM coordination throughput + latency baseline
+    // -------------------------------------------------------------------------
+
+    /**
+     * Measures the in-JVM cost of the 3-node coordination path: primary write CAS, replication
+     * fan-out to both followers, ack collection, REGIONAL durability return. Captures p50/p95/p99
+     * latency per event + sustained throughput.
+     *
+     * <p><b>Honest scope.</b> Everything runs in a single JVM with loopback gRPC against
+     * Testcontainer etcd. This number is NOT a real-hardware multi-node benchmark — there's no
+     * network latency between machines, disk I/O is on a single volume, and GC is bounded by the
+     * ~10K-event run length. The full docker harness at {@code onde-store/benchmarks/} is the
+     * v0.1.x customer-publishable path (loadgen + Store image + /health endpoint + env-var config
+     * adapter all gapped today). This in-JVM baseline establishes order-of-magnitude evidence for
+     * launch-readiness conversations.
+     */
+    @Test
+    @DisplayName(
+            "LAUNCH.06 Item 7: measure in-JVM 3-node coordination throughput + latency baseline")
+    void measureCoordinationThroughputAndLatency(@TempDir Path tmp) throws Exception {
+        scopeForTest("baseline");
+        KeyPair kp = new KeyManager().generateKeyPair();
+        int p1 = findFreePort();
+        int p2 = findFreePort();
+        int p3 = findFreePort();
+
+        final int eventCount = 10_000;
+        long[] latenciesNanos = new long[eventCount];
+
+        try (EtcdCoordinator etcd = EtcdCoordinator.connect(etcdEndpoint())) {
+            assertThat(etcd.tryBecomePrimary(PRODUCER_ID, 0L, 1L, "node-1")).isTrue();
+            etcd.registerNodeEndpoint("node-1", "127.0.0.1:" + p1);
+            BackupRig n2 =
+                    startBackup(
+                            tmp,
+                            "node-2",
+                            kp,
+                            p2,
+                            p1,
+                            etcd,
+                            Duration.ofSeconds(5),
+                            Duration.ofMillis(500));
+            BackupRig n3 =
+                    startBackup(
+                            tmp,
+                            "node-3",
+                            kp,
+                            p3,
+                            p1,
+                            etcd,
+                            Duration.ofSeconds(5),
+                            Duration.ofMillis(500));
+
+            OndeNodeServer primary =
+                    OndeNodeServer.startWithMultiBackup(
+                            configFor(tmp.resolve("node-1"), "node-1", kp, p1),
+                            producer ->
+                                    MultiBackupReplicationManager.builder()
+                                            .cas(producer.cas())
+                                            .producerId(PRODUCER_ID)
+                                            .shardId(SHARD_ID)
+                                            .gracePeriod(Duration.ofSeconds(5))
+                                            .replicationTimeout(Duration.ofMillis(500))
+                                            .build());
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-2", "127.0.0.1:" + p2);
+            ((MultiBackupReplicationManager) primary.multiBackup())
+                    .addBackup("node-3", "127.0.0.1:" + p3);
+
+            Thread.sleep(1_500); // phi-warmup
+
+            ManagedChannel client = channelTo(primary.port());
+            try {
+                OndeNodeServiceGrpc.OndeNodeServiceBlockingStub stub =
+                        OndeNodeServiceGrpc.newBlockingStub(client);
+
+                // Warmup ~500 events to stabilise JIT + buffer pools before measurement.
+                for (int i = 0; i < 500; i++) {
+                    stub.append(
+                            AppendRequest.newBuilder()
+                                    .setPayload(ByteString.copyFromUtf8("warmup-" + i))
+                                    .build());
+                }
+
+                long startNanos = System.nanoTime();
+                for (int i = 0; i < eventCount; i++) {
+                    long t0 = System.nanoTime();
+                    AppendResponse resp =
+                            stub.append(
+                                    AppendRequest.newBuilder()
+                                            .setPayload(ByteString.copyFromUtf8("baseline-" + i))
+                                            .build());
+                    latenciesNanos[i] = System.nanoTime() - t0;
+                    // Every measured write must achieve REGIONAL — anything less indicates a
+                    // backup falling behind, which would skew the latency distribution. Better
+                    // to fail loud than report a baseline that quietly excludes backup work.
+                    assertThat(resp.getDurability())
+                            .as("write %d must be REGIONAL (all 3 disks acked)", i)
+                            .isEqualTo(AppendResponse.Durability.REGIONAL);
+                }
+                long totalNanos = System.nanoTime() - startNanos;
+
+                // Percentile computation.
+                long[] sorted = latenciesNanos.clone();
+                java.util.Arrays.sort(sorted);
+                long p50 = sorted[eventCount / 2];
+                long p95 = sorted[(int) (eventCount * 0.95)];
+                long p99 = sorted[(int) (eventCount * 0.99)];
+                long max = sorted[eventCount - 1];
+                double throughputEps = (double) eventCount / (totalNanos / 1e9);
+
+                // Emit JSON envelope for benchmarks/in-jvm-baseline.md to consume.
+                String json =
+                        String.format(
+                                java.util.Locale.ROOT,
+                                "{%n"
+                                        + "  \"scenario\": \"in-jvm-3-node-coordination\",%n"
+                                        + "  \"event_count\": %d,%n"
+                                        + "  \"throughput_eps\": %.1f,%n"
+                                        + "  \"latency_p50_us\": %.1f,%n"
+                                        + "  \"latency_p95_us\": %.1f,%n"
+                                        + "  \"latency_p99_us\": %.1f,%n"
+                                        + "  \"latency_max_us\": %.1f,%n"
+                                        + "  \"disclosure\": \"in-JVM coordination overhead only; no inter-machine network latency; loopback gRPC; Testcontainer etcd; single-volume disk I/O; ~10K-event run does not capture sustained-load GC behaviour\"%n"
+                                        + "}%n",
+                                eventCount,
+                                throughputEps,
+                                p50 / 1_000.0,
+                                p95 / 1_000.0,
+                                p99 / 1_000.0,
+                                max / 1_000.0);
+                java.nio.file.Path reportPath =
+                        java.nio.file.Paths.get("target/cluster-coordination-baseline.json");
+                java.nio.file.Files.createDirectories(reportPath.getParent());
+                java.nio.file.Files.writeString(reportPath, json);
+
+                System.err.println(
+                        "[LAUNCH.06-Item7] in-JVM 3-node baseline:"
+                                + " throughput="
+                                + String.format(java.util.Locale.ROOT, "%.1f", throughputEps)
+                                + " eps, p50="
+                                + String.format(java.util.Locale.ROOT, "%.1f", p50 / 1_000.0)
+                                + "us, p95="
+                                + String.format(java.util.Locale.ROOT, "%.1f", p95 / 1_000.0)
+                                + "us, p99="
+                                + String.format(java.util.Locale.ROOT, "%.1f", p99 / 1_000.0)
+                                + "us, max="
+                                + String.format(java.util.Locale.ROOT, "%.1f", max / 1_000.0)
+                                + "us. Report written to "
+                                + reportPath);
+
+                // Sanity bars — fail loud if the order of magnitude is wildly off (a regression
+                // that drops throughput from 1000s of eps to single-digit eps surfaces as a
+                // build failure, not as a quietly-misleading baseline).
+                assertThat(throughputEps)
+                        .as("in-JVM 3-node coordination throughput suspiciously low")
+                        .isGreaterThan(100.0);
+                assertThat(p99)
+                        .as("in-JVM coordination p99 latency over 1s indicates a stall")
+                        .isLessThan(1_000_000_000L);
+            } finally {
+                client.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
+                primary.close();
+                n2.close();
+                n3.close();
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
