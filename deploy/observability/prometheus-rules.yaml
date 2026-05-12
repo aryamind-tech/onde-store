@@ -1,65 +1,155 @@
 # Copyright (c) 2026 Aryamind SARL. All rights reserved.
 #
-# 08.01 Phase 5 — sample Prometheus alerting rules for an Onde Store
-# cluster. Apply via the standard PrometheusRule CRD (kube-prometheus,
-# Prometheus Operator) or paste into a vanilla Prometheus
-# `rule_files:` entry.
+# Onde Store — sample Prometheus alerting rules. Apply via the standard
+# PrometheusRule CRD (kube-prometheus, Prometheus Operator) or paste
+# into a vanilla Prometheus `rule_files:` entry.
 #
-# Reference dashboards (Grafana JSON) are intentionally deferred to
-# 13-08.04. Threshold tuning lives in 12-08.03 (operations runbook);
-# the values below are conservative defaults safe for a fresh pilot.
+# ─── v0.1.0 prerequisite — read this before deploying these rules ────
+#
+# Onde Store v0.1.0 does NOT ship a Prometheus HTTP scrape endpoint.
+# Metrics live in an in-process Micrometer SimpleMeterRegistry. To
+# consume these rules the operator must FIRST wire a Prometheus
+# exporter on top of `OndeNodeServer.meterRegistry()` — see
+# observability/metrics.md "Wiring an external scrape endpoint".
+# Without that step every Onde-internal PromQL query below returns
+# `no data`. node_filesystem_* / process_* / up{} come from node-
+# exporter and the scraper itself, not from Onde.
+#
+# ─── Audit notes ─────────────────────────────────────────────────────
+#
+# Rewritten 2026-05-12 (LAUNCH.07 Gap 7.2) to reference only metrics
+# that are emitted by the v0.1.0 binary. Prior version referenced
+# `onde_replication_lag_seconds`, `onde_compaction_pending_bytes`, and
+# `onde_active_set_size` — all in the "Anticipated metrics — NOT
+# implemented at v0.1.0" list per metrics.md. Those alerts returned
+# `no data` permanently and gave false confidence of monitoring
+# coverage. Rules below use the workaround metrics documented in
+# metrics.md §"Anticipated metrics — NOT implemented at v0.1.0".
+#
+# Reference dashboards (Grafana JSON) live in observability/. Threshold
+# tuning is in operations.md; values below are conservative defaults
+# safe for a fresh pilot.
 
 groups:
   - name: onde-store.replication
     interval: 30s
     rules:
-      - alert: OndeStoreReplicationLagHigh
-        expr: max by (cluster) (onde_replication_lag_seconds) > 5
+      # `onde_replication_lag_seconds` is NOT implemented at v0.1.0.
+      # Per metrics.md workaround, use replication.phi (phi-accrual
+      # detector value per peer) + replication.in_flight_count as a
+      # proxy: sustained high phi means the peer's heartbeats aren't
+      # landing; sustained non-zero in-flight means writes are queued
+      # rather than acknowledged. Both together signal the same class
+      # of incident the original `lag_seconds` alert was meant to catch.
+      - alert: OndeStoreReplicationPhiHigh
+        expr: max by (instance, peer_node_id) (onde_replication_phi) > 5
+        for: 30s
+        labels:
+          severity: warning
+          component: store
+        annotations:
+          summary: "Onde Store replication phi-accrual above 5 on {{ $labels.instance }}"
+          description: |
+            phi-accrual heartbeat detector value to peer
+            {{ $labels.peer_node_id }} has been above 5 for 30s. Sustained
+            phi > 8 triggers fenced handover. Investigate network /
+            disk / GC on the lagging peer per operations.md §6.
+          runbook_url: "https://docs.onde.io/store/runbook#high-replication-lag"
+
+      - alert: OndeStoreReplicationBacklog
+        expr: max by (instance, backup_node_id) (onde_replication_in_flight_count) > 100
         for: 2m
         labels:
           severity: warning
           component: store
         annotations:
-          summary: "Onde Store replication lag above 5s for 2m"
+          summary: "Onde Store replication backlog > 100 in-flight on {{ $labels.instance }}"
           description: |
-            At least one Store node in cluster {{ $labels.cluster }} is more
-            than 5 seconds behind its primary on the active set. Sustained
-            lag > 30s triggers automatic failover; this warning gives the
-            operator a chance to investigate first.
-          runbook_url: "https://docs.onde.io/store/runbook#replication-lag"
+            More than 100 replication writes have been in-flight to backup
+            {{ $labels.backup_node_id }} for 2 minutes — the primary is
+            outpacing the backup. Investigate per operations.md §6.
 
-      - alert: OndeStoreReplicationLagCritical
-        expr: max by (cluster) (onde_replication_lag_seconds) > 30
+      - alert: OndeStoreReplicationDegraded
+        expr: max by (instance) (onde_replication_state) > 0
         for: 1m
         labels:
           severity: critical
           component: store
         annotations:
-          summary: "Onde Store replication lag above 30s — failover imminent"
+          summary: "Onde Store replication state non-zero on {{ $labels.instance }}"
           description: |
-            A backup in cluster {{ $labels.cluster }} has fallen far enough
-            behind that the fenced-handover policy will eject it from the
-            active set within the next minute.
-          runbook_url: "https://docs.onde.io/store/runbook#replication-lag"
+            The MultiBackupReplicationManager has entered a degraded
+            state. State value > 0 indicates DEGRADED (in grace period)
+            or WRITE_BLOCKED (grace expired, writes refused). See
+            operations.md §6 + §7.
 
       - alert: OndeStoreActiveSetUnderprovisioned
-        expr: min by (cluster) (onde_active_set_size) < 2
+        # `onde.cluster.active_set_size` is the Micrometer name; the
+        # Prometheus translation is `onde_cluster_active_set_size`.
+        # 2 is the minimum active set tolerable in a 3-node deployment.
+        expr: min by (instance) (onde_cluster_active_set_size) < 2
         for: 1m
         labels:
           severity: critical
           component: store
         annotations:
-          summary: "Onde Store active set below 2 nodes"
+          summary: "Onde Store active set below 2 on {{ $labels.instance }}"
           description: |
-            Cluster {{ $labels.cluster }} no longer has a quorum capable of
-            tolerating a single failure. Add capacity or restore failed
-            nodes immediately.
-          runbook_url: "https://docs.onde.io/store/runbook#active-set"
+            Active set size dropped below 2 — the cluster no longer
+            tolerates a single-node failure. Restore the failed node or
+            add capacity. See operations.md §4.
+
+      - alert: OndeStoreNoHealthyBackups
+        expr: max by (instance) (onde_cluster_healthy_backup_count) == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store primary has no healthy backups on {{ $labels.instance }}"
+          description: |
+            Primary {{ $labels.instance }} reports zero healthy backups.
+            Writes will block once the grace period expires. See
+            operations.md §6 + §11.
 
   - name: onde-store.storage
     interval: 30s
     rules:
-      - alert: OndeStoreDiskUsageHigh
+      # Onde's DiskSpaceGuard publishes onde.disk.usage_ratio +
+      # onde.disk.status (0=OK / 1=WARNING / 2=BLOCKED). The status
+      # gauge is the authoritative source for guard state; the
+      # node_filesystem_* fallback (below) is useful when the
+      # operator has not yet wired the registerMetrics opt-in.
+      - alert: OndeStoreDiskWarning
+        expr: max by (instance, node_id) (onde_disk_status) >= 1
+        for: 5m
+        labels:
+          severity: warning
+          component: store
+        annotations:
+          summary: "Onde Store DiskSpaceGuard in WARNING/BLOCKED on {{ $labels.instance }}"
+          description: |
+            DiskSpaceGuard on node {{ $labels.node_id }} reports
+            status >= 1 (WARNING / BLOCKED) for 5 minutes. Free space or
+            extend the volume per operations.md §9.
+
+      - alert: OndeStoreDiskBlocked
+        expr: max by (instance, node_id) (onde_disk_status) == 2
+        for: 1m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store DiskSpaceGuard BLOCKED writes on {{ $labels.instance }}"
+          description: |
+            DiskSpaceGuard refuses writes on node {{ $labels.node_id }}.
+            DiskFullException is being thrown to every appending client.
+            Resolve per operations.md §9 immediately.
+
+      - alert: OndeStoreNodeExporterDiskUsageHigh
+        # node-exporter fallback for operators who haven't wired the
+        # DiskSpaceGuard.registerMetrics opt-in yet. Less precise than
+        # onde_disk_status but works out-of-box from kube-prometheus.
         expr: |
           (
             node_filesystem_size_bytes{mountpoint="/var/onde"}
@@ -73,26 +163,9 @@ groups:
         annotations:
           summary: "Onde Store data volume above 80% on {{ $labels.instance }}"
           description: |
-            RocksDB + segment files are using more than 80% of /var/onde on
-            {{ $labels.instance }}. Provision additional storage or expand
-            the PVC before write amplification stalls compaction.
-
-      - alert: OndeStoreDiskUsageCritical
-        expr: |
-          (
-            node_filesystem_size_bytes{mountpoint="/var/onde"}
-            - node_filesystem_avail_bytes{mountpoint="/var/onde"}
-          )
-          / node_filesystem_size_bytes{mountpoint="/var/onde"} > 0.95
-        for: 5m
-        labels:
-          severity: critical
-          component: store
-        annotations:
-          summary: "Onde Store data volume above 95% on {{ $labels.instance }}"
-          description: |
-            Less than 5% free on /var/onde. The node will refuse new writes
-            once compaction headroom runs out. Expand storage now.
+            /var/onde is more than 80% full on {{ $labels.instance }}.
+            Provision additional storage or expand the PVC before
+            compaction stalls.
 
   - name: onde-store.process
     interval: 30s
@@ -106,9 +179,43 @@ groups:
         annotations:
           summary: "Onde Store node {{ $labels.instance }} unreachable"
           description: |
-            Prometheus has been unable to scrape {{ $labels.instance }} for
-            2 minutes. Verify the pod / unit is running and that the
-            metrics port (9090) is reachable.
+            Prometheus has been unable to scrape {{ $labels.instance }}
+            for 2 minutes. Verify the pod / unit is running and that
+            the operator-wired Prometheus exporter endpoint is
+            reachable. Note: Onde Store does NOT ship a Prometheus
+            scrape endpoint at v0.1.0 — this rule fires only when the
+            operator-wired exporter is also down. See metrics.md
+            "Wiring an external scrape endpoint".
+
+      - alert: OndeStoreNodeHealthDegraded
+        expr: max by (instance, node_id) (onde_node_health_mode) > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: store
+        annotations:
+          summary: "Onde Store node {{ $labels.node_id }} not OPERATIONAL"
+          description: |
+            NodeHealthState mode is non-zero (READ_ONLY / FAILED) on
+            node {{ $labels.node_id }}. Engage incident response per
+            operations.md §11 (chain corruption) or §12 (memory
+            pressure).
+
+      - alert: OndeStoreEtcdUnreachable
+        expr: min by (instance, node_id) (onde_coordination_etcd_reachable) == 0
+        for: 2m
+        labels:
+          severity: warning
+          component: store
+        annotations:
+          summary: "Onde Store cannot reach etcd from {{ $labels.node_id }}"
+          description: |
+            etcd coordination calls have failed for 2 minutes from
+            node {{ $labels.node_id }}. Per T29 the data plane survives
+            etcd outages (writes continue through the active primary);
+            this alert surfaces the loss of coordination capability
+            (no primary re-election, no node-admit). Investigate per
+            operations.md §7.
 
       - alert: OndeStoreCpuHigh
         expr: |
@@ -121,5 +228,7 @@ groups:
           summary: "Onde Store node {{ $labels.instance }} CPU > 85%"
           description: |
             Sustained CPU pressure usually means RocksDB compaction is
-            falling behind. Check `onde_compaction_pending_bytes` and
-            consider increasing the node's CPU allocation.
+            falling behind. Operations.md §8 covers the compaction-
+            stall incident; the operator may need to raise the file-
+            descriptor limit, free disk space, or move /var/onde to
+            higher-IOPS storage.
