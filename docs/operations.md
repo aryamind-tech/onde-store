@@ -878,3 +878,35 @@ diverges from reality is worse than none at all. PR welcome — see the
 - [`pkcs11-setup.md`](pkcs11-setup.md) — HSM-backed signing setup (production-recommended)
 - [`deploy/observability/prometheus-rules.yaml`](../deploy/observability/prometheus-rules.yaml) —
   shipped alert rules
+
+## Read concurrency limits (F-STORE-QUERY-3 γ)
+
+v0.1.x routes all `OndeQueryService` and `Pull` reads to the primary.
+Backups reject these RPCs with `UNAVAILABLE` until promotion. The
+single-node primary is architecturally lock-free for concurrent reads
+(RocksDB LSM iterators and `SegmentManager`'s
+single-writer-multi-reader contract — see
+[`benchmarks/query-baseline.md`](../benchmarks/query-baseline.md)
+methodology block).
+
+The current characterised ceiling is **K = 25 concurrent readers**
+while the writer sustains ~400 events/sec; under that load the
+single-node write p99 measures 1.269 ms — comfortably below the 3-node
+REGIONAL baseline of 5.854 ms. We have not observed write-side
+saturation in the in-JVM measurement.
+
+**Recommended pilot maximum** until per-pilot characterisation:
+**K = 12** (the design's "K* / 2" headroom rule).
+
+**Graduate to F-STORE-QUERY-3 option α when** a pilot projects
+sustained read concurrency materially above K = 25, or when measured
+read p99 under the pilot's actual workload exceeds the pilot's SLA.
+Option α re-fences the backup's `promoted` flag to allow follower
+reads on `OndeQueryService` without promoting the backup to writer.
+Implementation is bounded (no wire-format change, no consistency
+model rewrite); design at `/tmp/store-query-design.md` Section C.
+
+See [`benchmarks/query-baseline.md`](../benchmarks/query-baseline.md)
+for the measured percentiles per concurrency level. Re-run the
+characterisation against representative hardware before pinning a
+pilot SLA.
