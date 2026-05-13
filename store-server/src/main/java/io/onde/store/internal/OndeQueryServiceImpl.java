@@ -25,13 +25,12 @@ import io.onde.proto.query.QueryBySchemaRequest;
 import io.onde.proto.query.QueryBySequenceRequest;
 import io.onde.proto.query.QueryComposedRequest;
 import io.onde.proto.query.QueryEventsResponse;
-import io.onde.protocol.event.EventHash;
-import io.onde.store.query.QueryBuilder;
-import io.onde.store.query.QueryResult;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.store.codec.OndeEventProtoCodec;
 import io.onde.store.internal.index.RocksDbIndex;
 import io.onde.store.producer.ProducerContext;
+import io.onde.store.query.QueryBuilder;
+import io.onde.store.query.QueryResult;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -44,28 +43,28 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Server-side implementation of the F-STORE-QUERY-1 gRPC query surface
- * ({@link OndeQueryServiceGrpc.OndeQueryServiceImplBase}). Three unary RPCs map onto the three
- * RocksDB column families maintained by the in-process {@link RocksDbIndex} via the producer's
- * attached {@link io.onde.store.internal.index.IndexManager}.
+ * Server-side implementation of the F-STORE-QUERY-1 gRPC query surface ({@link
+ * OndeQueryServiceGrpc.OndeQueryServiceImplBase}). Three unary RPCs map onto the three RocksDB
+ * column families maintained by the in-process {@link RocksDbIndex} via the producer's attached
+ * {@link io.onde.store.internal.index.IndexManager}.
  *
  * <h2>Routing</h2>
  *
- * <p>v0.1.x routes all queries to the primary; backups reject with {@code UNAVAILABLE} via
- * {@link BackupQueryServiceImpl}. Future F-STORE-QUERY-3 work may relax this.
+ * <p>v0.1.x routes all queries to the primary; backups reject with {@code UNAVAILABLE} via {@link
+ * BackupQueryServiceImpl}. Future F-STORE-QUERY-3 work may relax this.
  *
  * <h2>Pagination</h2>
  *
- * <p>Cursor-based. The cursor is opaque to clients and carries a 1-byte version tag, a 1-byte
- * RPC discriminator, and the raw RocksDB key bytes at which the next page should resume
- * (inclusive). Clients pass the cursor back verbatim in {@code QueryEventsResponse.next_cursor}
- * on every subsequent request until the server returns an empty next_cursor.
+ * <p>Cursor-based. The cursor is opaque to clients and carries a 1-byte version tag, a 1-byte RPC
+ * discriminator, and the raw RocksDB key bytes at which the next page should resume (inclusive).
+ * Clients pass the cursor back verbatim in {@code QueryEventsResponse.next_cursor} on every
+ * subsequent request until the server returns an empty next_cursor.
  *
  * <h2>Concurrency</h2>
  *
  * <p>Pulls and queries do not acquire the producer's writeLock; RocksDB LSM iterators are
- * concurrent-safe with writes. The handler is stateless beyond its constructor-injected
- * {@link ProducerContext}.
+ * concurrent-safe with writes. The handler is stateless beyond its constructor-injected {@link
+ * ProducerContext}.
  */
 public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQueryServiceImplBase {
 
@@ -77,9 +76,9 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
 
     /**
      * AND composé per-dimension result-set cap. If either filter's pre-intersection scan returns
-     * more hashes than this, the handler refuses with {@code RESOURCE_EXHAUSTED}. At 32 bytes
-     * per hash, 100K hashes = 3.2 MB per dimension; both sides at the cap = 6.4 MB. Bounds heap
-     * usage and signals "query too broad — narrow it before retrying".
+     * more hashes than this, the handler refuses with {@code RESOURCE_EXHAUSTED}. At 32 bytes per
+     * hash, 100K hashes = 3.2 MB per dimension; both sides at the cap = 6.4 MB. Bounds heap usage
+     * and signals "query too broad — narrow it before retrying".
      */
     static final int COMPOSED_PER_DIMENSION_CAP = 100_000;
 
@@ -131,8 +130,7 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
             RocksDbIndex.Page page =
                     index.pageByEventType(eventType, fromHlc, toHlc, startKey, pageSize);
             QueryEventsResponse out =
-                    buildResponse(
-                            page, CursorCodec.RPC_BY_EVENT_TYPE, request.getExpandPayload());
+                    buildResponse(page, CursorCodec.RPC_BY_EVENT_TYPE, request.getExpandPayload());
             response.onNext(out);
             response.onCompleted();
         } catch (IllegalArgumentException e) {
@@ -169,15 +167,13 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
             }
             int pageSize = clampPageSize(request.getPageSize());
             byte[] startKey =
-                    CursorCodec.decode(
-                            request.getCursor(), CursorCodec.RPC_BY_SEQUENCE, response);
+                    CursorCodec.decode(request.getCursor(), CursorCodec.RPC_BY_SEQUENCE, response);
             if (startKey == null && !request.getCursor().isEmpty()) {
                 return;
             }
             RocksDbIndex.Page page = index.pageBySeq(fromSeq, toSeq, startKey, pageSize);
             QueryEventsResponse out =
-                    buildResponse(
-                            page, CursorCodec.RPC_BY_SEQUENCE, request.getExpandPayload());
+                    buildResponse(page, CursorCodec.RPC_BY_SEQUENCE, request.getExpandPayload());
             response.onNext(out);
             response.onCompleted();
         } catch (IllegalArgumentException e) {
@@ -230,8 +226,7 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
             RocksDbIndex.Page page =
                     index.pageBySchema(schemaHash, fromHlc, toHlc, startKey, pageSize);
             QueryEventsResponse out =
-                    buildResponse(
-                            page, CursorCodec.RPC_BY_SCHEMA, request.getExpandPayload());
+                    buildResponse(page, CursorCodec.RPC_BY_SCHEMA, request.getExpandPayload());
             response.onNext(out);
             response.onCompleted();
         } catch (IllegalArgumentException e) {
@@ -360,8 +355,7 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
             int startIdx = 0;
             ByteString cursor = request.getCursor();
             if (!cursor.isEmpty()) {
-                byte[] startKey =
-                        CursorCodec.decode(cursor, CursorCodec.RPC_BY_COMPOSED, response);
+                byte[] startKey = CursorCodec.decode(cursor, CursorCodec.RPC_BY_COMPOSED, response);
                 if (startKey == null) {
                     return; // decode already emitted INVALID_ARGUMENT
                 }
@@ -431,14 +425,17 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
             case EVENT_TYPE -> {
                 var et = filter.getEventType();
                 if (et.getEventType() == null || et.getEventType().isEmpty()) {
-                    throw new IllegalArgumentException("event_type filter requires non-empty event_type");
+                    throw new IllegalArgumentException(
+                            "event_type filter requires non-empty event_type");
                 }
                 qb.eventType(et.getEventType());
                 long fromHlc = et.getFromHlc();
                 long toHlc = et.getToHlc() == 0L ? Long.MAX_VALUE : et.getToHlc();
                 if (fromHlc < 0 || toHlc < fromHlc) {
                     throw new IllegalArgumentException(
-                            "event_type filter invalid HLC range: from=" + fromHlc + " to="
+                            "event_type filter invalid HLC range: from="
+                                    + fromHlc
+                                    + " to="
                                     + et.getToHlc());
                 }
                 qb.fromHlc(fromHlc).toHlc(toHlc);
@@ -449,7 +446,10 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
                 long toSeq = s.getToSeq() == 0L ? Long.MAX_VALUE : s.getToSeq();
                 if (fromSeq < 0 || toSeq < fromSeq) {
                     throw new IllegalArgumentException(
-                            "sequence filter invalid range: from=" + fromSeq + " to=" + s.getToSeq());
+                            "sequence filter invalid range: from="
+                                    + fromSeq
+                                    + " to="
+                                    + s.getToSeq());
                 }
                 qb.fromSeq(fromSeq).toSeq(toSeq);
             }
@@ -464,12 +464,16 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
                 long toHlc = sc.getToHlc() == 0L ? Long.MAX_VALUE : sc.getToHlc();
                 if (fromHlc < 0 || toHlc < fromHlc) {
                     throw new IllegalArgumentException(
-                            "schema filter invalid HLC range: from=" + fromHlc + " to=" + sc.getToHlc());
+                            "schema filter invalid HLC range: from="
+                                    + fromHlc
+                                    + " to="
+                                    + sc.getToHlc());
                 }
                 qb.schemaHash(schemaHash).fromHlc(fromHlc).toHlc(toHlc);
             }
-            default -> throw new IllegalArgumentException(
-                    "filter kind not set or unknown: " + filter.getKindCase());
+            default ->
+                    throw new IllegalArgumentException(
+                            "filter kind not set or unknown: " + filter.getKindCase());
         }
         QueryResult r = qb.execute();
         return r.eventHashes();
@@ -477,13 +481,12 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
 
     /**
      * Walk the chain once, capturing for every hash in {@code wanted}: its HLC, the
-     * ByteString-keyed hash, and (if {@code expand} is true) the {@link OndeEventProto}. Returns
-     * a LinkedHashMap preserving first-seen order; the caller sorts.
+     * ByteString-keyed hash, and (if {@code expand} is true) the {@link OndeEventProto}. Returns a
+     * LinkedHashMap preserving first-seen order; the caller sorts.
      */
     private LinkedHashMap<ByteString, ComposedEntry> walkChainForComposed(
             Set<ByteString> wanted, boolean expand) {
-        LinkedHashMap<ByteString, ComposedEntry> out =
-                new LinkedHashMap<>(wanted.size() * 2);
+        LinkedHashMap<ByteString, ComposedEntry> out = new LinkedHashMap<>(wanted.size() * 2);
         Iterator<OndeEvent> it = producer.events();
         while (it.hasNext() && out.size() < wanted.size()) {
             OndeEvent e = it.next();
@@ -537,7 +540,8 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
                 return;
             }
             long count = index.countByEventType(eventType, fromHlc, toHlc);
-            response.onNext(CountResponse.newBuilder().setCount(count).setApproximate(false).build());
+            response.onNext(
+                    CountResponse.newBuilder().setCount(count).setApproximate(false).build());
             response.onCompleted();
         } catch (IllegalArgumentException e) {
             response.onError(
@@ -572,7 +576,8 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
                 return;
             }
             long count = index.countBySeq(fromSeq, toSeq);
-            response.onNext(CountResponse.newBuilder().setCount(count).setApproximate(false).build());
+            response.onNext(
+                    CountResponse.newBuilder().setCount(count).setApproximate(false).build());
             response.onCompleted();
         } catch (IllegalArgumentException e) {
             response.onError(
@@ -616,7 +621,8 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
                 return;
             }
             long count = index.countBySchema(schemaHash, fromHlc, toHlc);
-            response.onNext(CountResponse.newBuilder().setCount(count).setApproximate(false).build());
+            response.onNext(
+                    CountResponse.newBuilder().setCount(count).setApproximate(false).build());
             response.onCompleted();
         } catch (IllegalArgumentException e) {
             response.onError(
@@ -758,9 +764,9 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
      * where N = chain length. Early-exits once every wanted hash has been found.
      *
      * <p>Strategy (a) per F-STORE-QUERY-ERGONOMICS design A1. Future work item: replace with an
-     * O(1) per-hash lookup via a new {@code cf_hash_offset} index when corpus size makes the
-     * chain walk operationally too heavy (graduation criterion: chain length > ~100K with
-     * regular {@code expand_payload=true} traffic).
+     * O(1) per-hash lookup via a new {@code cf_hash_offset} index when corpus size makes the chain
+     * walk operationally too heavy (graduation criterion: chain length > ~100K with regular {@code
+     * expand_payload=true} traffic).
      */
     private Map<ByteString, OndeEventProto> resolveEventsByHash(List<byte[]> pageHashes) {
         Set<ByteString> wanted = new HashSet<>(pageHashes.size() * 2);
@@ -781,7 +787,8 @@ public final class OndeQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuerySe
 
     private static io.grpc.StatusRuntimeException internalError(String rpc, Throwable t) {
         return Status.INTERNAL
-                .withDescription(rpc + " failed: " + t.getClass().getSimpleName() + ": " + t.getMessage())
+                .withDescription(
+                        rpc + " failed: " + t.getClass().getSimpleName() + ": " + t.getMessage())
                 .withCause(t)
                 .asRuntimeException();
     }

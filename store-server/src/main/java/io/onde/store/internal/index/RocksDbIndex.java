@@ -268,8 +268,8 @@ public final class RocksDbIndex implements AutoCloseable {
     }
 
     /**
-     * Paginated range scan over {@code cf_seq}. Same {@code startKeyInclusive} semantics as
-     * {@link #pageByEventType(String, long, long, byte[], int)}.
+     * Paginated range scan over {@code cf_seq}. Same {@code startKeyInclusive} semantics as {@link
+     * #pageByEventType(String, long, long, byte[], int)}.
      */
     public Page pageBySeq(long fromSeq, long toSeq, byte[] startKeyInclusive, int limit) {
         ensureOpen();
@@ -284,9 +284,7 @@ public final class RocksDbIndex implements AutoCloseable {
         return pageScan(seqCf, /* prefix */ null, startKey, endKey, limit);
     }
 
-    /**
-     * Paginated range scan over {@code cf_schema}. Same {@code startKeyInclusive} semantics.
-     */
+    /** Paginated range scan over {@code cf_schema}. Same {@code startKeyInclusive} semantics. */
     public Page pageBySchema(
             byte[] schemaHash, long fromHlc, long toHlc, byte[] startKeyInclusive, int limit) {
         ensureOpen();
@@ -302,7 +300,9 @@ public final class RocksDbIndex implements AutoCloseable {
             throw new IllegalArgumentException("limit must be positive: " + limit);
         }
         byte[] startKey =
-                startKeyInclusive != null ? startKeyInclusive : encodeSchemaKey(schemaHash, fromHlc);
+                startKeyInclusive != null
+                        ? startKeyInclusive
+                        : encodeSchemaKey(schemaHash, fromHlc);
         byte[] endKey = encodeSchemaKey(schemaHash, toHlc);
         // cf_schema keys are fixed-length 40 bytes and always start with the schema hash, so we
         // pass the schema_hash as the prefix bound to keep the iterator from leaking into adjacent
@@ -347,8 +347,8 @@ public final class RocksDbIndex implements AutoCloseable {
     // -------------------------------------------------------------------------
 
     /**
-     * Count matching keys in {@code cf_type_time} for {@code eventType} within HLC range
-     * [{@code fromHlc}, {@code toHlc}] inclusive. Keys-only iteration — no value materialisation.
+     * Count matching keys in {@code cf_type_time} for {@code eventType} within HLC range [{@code
+     * fromHlc}, {@code toHlc}] inclusive. Keys-only iteration — no value materialisation.
      */
     public long countByEventType(String eventType, long fromHlc, long toHlc) {
         ensureOpen();
@@ -394,11 +394,10 @@ public final class RocksDbIndex implements AutoCloseable {
     }
 
     /**
-     * Keys-only iteration counting matches in [{@code startKey}, {@code endKey}] inclusive,
-     * bounded by {@code prefix} (may be null). O(N) where N = matches; no value materialisation.
+     * Keys-only iteration counting matches in [{@code startKey}, {@code endKey}] inclusive, bounded
+     * by {@code prefix} (may be null). O(N) where N = matches; no value materialisation.
      */
-    private long countRange(
-            ColumnFamilyHandle cf, byte[] prefix, byte[] startKey, byte[] endKey) {
+    private long countRange(ColumnFamilyHandle cf, byte[] prefix, byte[] startKey, byte[] endKey) {
         long count = 0L;
         try (RocksIterator it = db.newIterator(cf, readOptions)) {
             it.seek(startKey);

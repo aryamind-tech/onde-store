@@ -15,10 +15,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.google.protobuf.ByteString;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
-import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
-import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.onde.proto.query.EventTypeFilter;
 import io.onde.proto.query.Filter;
 import io.onde.proto.query.OndeQueryServiceGrpc;
@@ -43,7 +43,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,14 +54,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * End-to-end test of {@link OndeQueryServiceImpl} over a real (in-process) gRPC channel.
- * Exercises:
+ * End-to-end test of {@link OndeQueryServiceImpl} over a real (in-process) gRPC channel. Exercises:
  *
  * <ul>
  *   <li>Multi-type corpus correctness — events of different event_types and different schemas
  *       return the right subset for each RPC.
- *   <li>Cursor-paginated full sweep — clients can iterate the entire result set without gaps
- *       or duplicates.
+ *   <li>Cursor-paginated full sweep — clients can iterate the entire result set without gaps or
+ *       duplicates.
  *   <li>Concurrent read-during-write — queries return only previously-written events while a
  *       background thread continues to append. No torn pages, no spurious hashes.
  * </ul>
@@ -353,7 +351,8 @@ class OndeQueryServiceIntegrationTest {
                                                 .setSchema(
                                                         SchemaFilter.newBuilder()
                                                                 .setSchemaHash(
-                                                                        ByteString.copyFrom(SCHEMA_A))))
+                                                                        ByteString.copyFrom(
+                                                                                SCHEMA_A))))
                                 .setPageSize(100)
                                 .build());
 
@@ -410,12 +409,14 @@ class OndeQueryServiceIntegrationTest {
                                                         Filter.newBuilder()
                                                                 .setEventType(
                                                                         EventTypeFilter.newBuilder()
-                                                                                .setEventType("evt")))
+                                                                                .setEventType(
+                                                                                        "evt")))
                                                 .setSecond(
                                                         Filter.newBuilder()
                                                                 .setEventType(
                                                                         EventTypeFilter.newBuilder()
-                                                                                .setEventType("evt")))
+                                                                                .setEventType(
+                                                                                        "evt")))
                                                 .build()));
         assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
         assertThat(err.getStatus().getDescription()).contains("different kinds");
@@ -435,7 +436,8 @@ class OndeQueryServiceIntegrationTest {
                                                         Filter.newBuilder()
                                                                 .setEventType(
                                                                         EventTypeFilter.newBuilder()
-                                                                                .setEventType("evt")))
+                                                                                .setEventType(
+                                                                                        "evt")))
                                                 // second filter intentionally empty
                                                 .build()));
         assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
@@ -502,9 +504,7 @@ class OndeQueryServiceIntegrationTest {
                                     .build());
             for (ByteString h : out.getEventHashesList()) {
                 String hex = bytesToHex(h.toByteArray());
-                assertThat(seen.add(hex))
-                        .as("duplicate hash across composed pages")
-                        .isTrue();
+                assertThat(seen.add(hex)).as("duplicate hash across composed pages").isTrue();
                 totalReturned++;
             }
             pages++;
@@ -538,7 +538,8 @@ class OndeQueryServiceIntegrationTest {
                                                 .setSchema(
                                                         SchemaFilter.newBuilder()
                                                                 .setSchemaHash(
-                                                                        ByteString.copyFrom(SCHEMA_A))))
+                                                                        ByteString.copyFrom(
+                                                                                SCHEMA_A))))
                                 .setExpandPayload(true)
                                 .build());
         assertThat(out.getEventHashesCount()).isEqualTo(25);
@@ -567,10 +568,7 @@ class OndeQueryServiceIntegrationTest {
                             while (!stop.get()) {
                                 try {
                                     producer.writeEvent(
-                                            ("live-" + written).getBytes(),
-                                            "evt",
-                                            null,
-                                            List.of());
+                                            ("live-" + written).getBytes(), "evt", null, List.of());
                                     written++;
                                     if (written % 50 == 0) {
                                         Thread.yield();

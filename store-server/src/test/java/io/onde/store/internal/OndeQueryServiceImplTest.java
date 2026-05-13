@@ -42,9 +42,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Unit tests for {@link OndeQueryServiceImpl} covering the three F-STORE-QUERY-1 RPCs.
  *
- * <p>Each test exercises the handler against a real {@link ProducerContext} with a real
- * {@link IndexManager} attached — the cost is small (an in-process RocksDB per @TempDir) and
- * the gain is full validation of the index-read path including cursor stability.
+ * <p>Each test exercises the handler against a real {@link ProducerContext} with a real {@link
+ * IndexManager} attached — the cost is small (an in-process RocksDB per @TempDir) and the gain is
+ * full validation of the index-read path including cursor stability.
  */
 class OndeQueryServiceImplTest {
 
@@ -83,8 +83,10 @@ class OndeQueryServiceImplTest {
 
     @Test
     void queryByEventTypeReturnsMatchingHashes() {
-        indexManager.recordPrimaryAppend(repeated((byte) 0x01), "payment.processed", 100L, SCHEMA_A);
-        indexManager.recordPrimaryAppend(repeated((byte) 0x02), "payment.processed", 200L, SCHEMA_A);
+        indexManager.recordPrimaryAppend(
+                repeated((byte) 0x01), "payment.processed", 100L, SCHEMA_A);
+        indexManager.recordPrimaryAppend(
+                repeated((byte) 0x02), "payment.processed", 200L, SCHEMA_A);
         indexManager.recordPrimaryAppend(repeated((byte) 0x03), "order.placed", 150L, SCHEMA_A);
 
         QueryEventsResponse out =
@@ -249,7 +251,8 @@ class OndeQueryServiceImplTest {
             indexManager.recordPrimaryAppend(repeated((byte) i), "payment.processed", i, SCHEMA_A);
         }
         for (int i = 0; i < 3; i++) {
-            indexManager.recordPrimaryAppend(repeated((byte) (50 + i)), "order.placed", i, SCHEMA_A);
+            indexManager.recordPrimaryAppend(
+                    repeated((byte) (50 + i)), "order.placed", i, SCHEMA_A);
         }
 
         CountResponse out =
@@ -422,8 +425,7 @@ class OndeQueryServiceImplTest {
                                                 .setCursor(seqCursor)
                                                 .build()));
         assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
-        assertThat(err.getStatus().getDescription())
-                .contains("RPC discriminator");
+        assertThat(err.getStatus().getDescription()).contains("RPC discriminator");
     }
 
     @Test
@@ -548,8 +550,8 @@ class OndeQueryServiceImplTest {
     }
 
     /**
-     * Captures the first {@code onNext} and any {@code onError} for synchronous-handler tests.
-     * The query RPCs are unary and run on the calling thread (no executor), so this is safe.
+     * Captures the first {@code onNext} and any {@code onError} for synchronous-handler tests. The
+     * query RPCs are unary and run on the calling thread (no executor), so this is safe.
      */
     private static final class CollectingObserver implements StreamObserver<QueryEventsResponse> {
         final AtomicReference<QueryEventsResponse> value = new AtomicReference<>();

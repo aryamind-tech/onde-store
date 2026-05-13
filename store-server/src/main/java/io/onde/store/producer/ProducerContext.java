@@ -153,8 +153,8 @@ public final class ProducerContext implements AutoCloseable {
      * Optional D45 index manager attached via {@link
      * #attachIndexManager(io.onde.store.internal.index.IndexManager)} after construction. When
      * non-null, {@link #doWrite} records every successful primary append into the index so the
-     * {@code OndeQueryService} RPCs (F-STORE-QUERY-1) return populated results in production.
-     * Null in code paths that don't query (replication-only followers, legacy tests).
+     * {@code OndeQueryService} RPCs (F-STORE-QUERY-1) return populated results in production. Null
+     * in code paths that don't query (replication-only followers, legacy tests).
      */
     private volatile io.onde.store.internal.index.IndexManager indexManager;
 
@@ -418,8 +418,8 @@ public final class ProducerContext implements AutoCloseable {
     /**
      * F-STORE-QUERY-1: eventType-aware overload. {@code eventType} is an out-of-envelope domain
      * identifier recorded into the D45 query index (cf_type_time) when an {@link
-     * io.onde.store.internal.index.IndexManager} is attached. Empty string skips type indexing
-     * but still records into cf_seq and cf_schema. The event itself is byte-identical to what the
+     * io.onde.store.internal.index.IndexManager} is attached. Empty string skips type indexing but
+     * still records into cf_seq and cf_schema. The event itself is byte-identical to what the
      * non-eventType overload produces — eventType is index-side only.
      */
     public WriteResult writeEvent(
@@ -692,8 +692,7 @@ public final class ProducerContext implements AutoCloseable {
                 // optional — replication-only followers and legacy tests don't attach one.
                 io.onde.store.internal.index.IndexManager im = this.indexManager;
                 if (im != null) {
-                    im.recordPrimaryAppend(
-                            newHash.toByteArray(), eventType, hlc, activeSchemaHash);
+                    im.recordPrimaryAppend(newHash.toByteArray(), eventType, hlc, activeSchemaHash);
                 }
                 applyFsyncPolicy();
                 return event;

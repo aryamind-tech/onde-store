@@ -14,7 +14,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.protobuf.ByteString;
 import io.onde.proto.query.CountByEventTypeRequest;
-import io.onde.proto.query.CountResponse;
 import io.onde.proto.query.EventTypeFilter;
 import io.onde.proto.query.Filter;
 import io.onde.proto.query.OndeQueryServiceGrpc;
@@ -31,7 +30,6 @@ import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Path;
 import java.security.KeyPair;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -41,18 +39,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * F-STORE-QUERY-1 A5 — read-side baseline measurement. Captures p50/p95/p99 latency for the
- * three query RPCs under varying corpus sizes. Results are written to {@code
+ * F-STORE-QUERY-1 A5 — read-side baseline measurement. Captures p50/p95/p99 latency for the three
+ * query RPCs under varying corpus sizes. Results are written to {@code
  * /tmp/store-query-baseline-measurement.log} and logged at test-success time so CI can capture
  * them.
  *
- * <p>This is not a regression test — it intentionally does NOT assert percentile thresholds
- * (no SLA committed at v0.1.x). It is a measurement harness: the operator promotes the captured
- * numbers into {@code benchmarks/query-baseline.md} when pinning a pilot SLA.
+ * <p>This is not a regression test — it intentionally does NOT assert percentile thresholds (no SLA
+ * committed at v0.1.x). It is a measurement harness: the operator promotes the captured numbers
+ * into {@code benchmarks/query-baseline.md} when pinning a pilot SLA.
  *
  * <p>Single-machine in-JVM measurements are noisy (JIT, GC, scheduler). The numbers are
- * operational-telemetry-grade, not contract-grade. Read the methodology block in
- * {@code benchmarks/query-baseline.md} before quoting them externally.
+ * operational-telemetry-grade, not contract-grade. Read the methodology block in {@code
+ * benchmarks/query-baseline.md} before quoting them externally.
  */
 class QueryBaselineMeasurementTest {
 
@@ -214,10 +212,7 @@ class QueryBaselineMeasurementTest {
         // QueryComposed intersects in-memory; the intersection is the half matching event_type.
         for (int i = 0; i < 1000; i++) {
             producer.writeEvent(
-                    ("compose-" + i).getBytes(),
-                    i % 2 == 0 ? "type-a" : "type-b",
-                    null,
-                    List.of());
+                    ("compose-" + i).getBytes(), i % 2 == 0 ? "type-a" : "type-b", null, List.of());
         }
         Stats s =
                 measure(
@@ -230,14 +225,16 @@ class QueryBaselineMeasurementTest {
                                                         Filter.newBuilder()
                                                                 .setEventType(
                                                                         EventTypeFilter.newBuilder()
-                                                                                .setEventType("type-a")))
+                                                                                .setEventType(
+                                                                                        "type-a")))
                                                 .setSecond(
                                                         Filter.newBuilder()
                                                                 .setSchema(
                                                                         SchemaFilter.newBuilder()
                                                                                 .setSchemaHash(
-                                                                                        ByteString.copyFrom(
-                                                                                                SCHEMA_A))))
+                                                                                        ByteString
+                                                                                                .copyFrom(
+                                                                                                        SCHEMA_A))))
                                                 .setPageSize(100)
                                                 .build()));
         report(s);

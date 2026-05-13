@@ -12,7 +12,6 @@ package io.onde.store.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.google.protobuf.ByteString;
 import io.onde.proto.query.OndeQueryServiceGrpc;
 import io.onde.proto.query.QueryByEventTypeRequest;
 import io.onde.proto.query.QueryEventsResponse;
@@ -41,8 +40,8 @@ import org.junit.jupiter.api.io.TempDir;
  * F-STORE-QUERY-3 (option γ) — single-node primary concurrent read/write characterization.
  *
  * <p>Scenarios from design C4 (single-machine in-JVM, durations shortened from 60s → 10s to keep
- * the test suite reasonable; longer runs are run manually by the operator when characterising for
- * a specific pilot):
+ * the test suite reasonable; longer runs are run manually by the operator when characterising for a
+ * specific pilot):
  *
  * <ul>
  *   <li>S1 read-only baseline at K = 1, 5, 10, 50
@@ -54,8 +53,8 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>S5 (failover during read) is deferred to the F-STORE-QUERY-3 multi-node follow-up — it
  * requires 3-node etcd-backed orchestration outside the scope of this single-node benchmark.
  *
- * <p>Numbers are emitted to stdout with the {@code [F3-BASELINE]} prefix and captured into
- * {@code benchmarks/query-baseline.md} by the operator. No SLA assertions are baked in.
+ * <p>Numbers are emitted to stdout with the {@code [F3-BASELINE]} prefix and captured into {@code
+ * benchmarks/query-baseline.md} by the operator. No SLA assertions are baked in.
  */
 class PrimaryConcurrentReadWriteBenchmarkTest {
 
@@ -261,10 +260,7 @@ class PrimaryConcurrentReadWriteBenchmarkTest {
                                     long t0 = System.nanoTime();
                                     try {
                                         producer.writeEvent(
-                                                ("live-" + seq).getBytes(),
-                                                "evt",
-                                                null,
-                                                List.of());
+                                                ("live-" + seq).getBytes(), "evt", null, List.of());
                                         long latencyNs = System.nanoTime() - t0;
                                         writeCount.increment();
                                         int slot = writeSamplesIdx.getAndIncrement();
@@ -350,8 +346,7 @@ class PrimaryConcurrentReadWriteBenchmarkTest {
 
     private void seed(int count) {
         for (int i = 0; i < count; i++) {
-            indexManager.recordPrimaryAppend(
-                    repeated((byte) (i % 256)), "evt", (long) i, SCHEMA_A);
+            indexManager.recordPrimaryAppend(repeated((byte) (i % 256)), "evt", (long) i, SCHEMA_A);
         }
     }
 

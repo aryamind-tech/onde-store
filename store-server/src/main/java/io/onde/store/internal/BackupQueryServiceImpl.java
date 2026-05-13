@@ -27,12 +27,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Backup-side variant of {@link OndeQueryServiceImpl}. Rejects all RPCs with {@code UNAVAILABLE}
- * until the node is promoted to primary; after promotion, delegates to a real
- * {@link OndeQueryServiceImpl}.
+ * until the node is promoted to primary; after promotion, delegates to a real {@link
+ * OndeQueryServiceImpl}.
  *
- * <p>Mirrors the gating shape of {@link BackupNodeServiceImpl#pull} (F-STORE-QUERY-1 design A4,
- * F3 option γ default). When F-STORE-QUERY-3 graduates to option α (follower-reads), this class
- * is the natural place to relax the gate per RPC.
+ * <p>Mirrors the gating shape of {@link BackupNodeServiceImpl#pull} (F-STORE-QUERY-1 design A4, F3
+ * option γ default). When F-STORE-QUERY-3 graduates to option α (follower-reads), this class is the
+ * natural place to relax the gate per RPC.
  */
 public final class BackupQueryServiceImpl extends OndeQueryServiceGrpc.OndeQueryServiceImplBase {
 
