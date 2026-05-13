@@ -478,11 +478,20 @@ public final class OndeNodeServer implements AutoCloseable {
                             clientSslContext);
         }
 
+        // F-STORE-QUERY-1 wiring. The query service is only useful when the producer has an
+        // attached IndexManager (the production write path records appends into the D45 index).
+        // Servers without an attached index manager still expose the service but every RPC
+        // returns FAILED_PRECONDITION until indexing is wired — surfaces the missing dependency
+        // explicitly instead of returning silently-empty results.
+        io.onde.store.internal.OndeQueryServiceImpl queryService =
+                new io.onde.store.internal.OndeQueryServiceImpl(producer);
+
         Server grpcServer;
         try {
             NettyServerBuilder serverBuilder =
                     NettyServerBuilder.forPort(config.port())
                             .addService(service)
+                            .addService(queryService)
                             .executor(handlerExecutor);
             if (sslContext != null) {
                 serverBuilder.sslContext(sslContext);

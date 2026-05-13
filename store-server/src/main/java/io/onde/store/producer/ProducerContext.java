@@ -150,6 +150,15 @@ public final class ProducerContext implements AutoCloseable {
     private volatile KeyCompromiseRegistry compromiseRegistry;
 
     /**
+     * Optional D45 index manager attached via {@link
+     * #attachIndexManager(io.onde.store.internal.index.IndexManager)} after construction. When
+     * non-null, {@link #doWrite} records every successful primary append into the index so the
+     * {@code OndeQueryService} RPCs (F-STORE-QUERY-1) return populated results in production.
+     * Null in code paths that don't query (replication-only followers, legacy tests).
+     */
+    private volatile io.onde.store.internal.index.IndexManager indexManager;
+
+    /**
      * Internal monitor for {@link #appendReplicatedEvent(io.onde.protocol.event.OndeEvent)}. Kept
      * separate from {@link #writeEvent} (which is single-writer-from-caller) so a primary that is
      * also receiving replication into a follower instance does not artificially serialise its own
@@ -318,6 +327,27 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     /**
+     * Attach an {@link io.onde.store.internal.index.IndexManager} so successful primary appends are
+     * also recorded into the D45 query index (cf_seq, cf_schema, cf_type_time). The reference is
+     * kept until {@link #close()}; the caller owns the manager's lifecycle.
+     *
+     * <p>Calling this more than once on the same context throws — index attachment is single-shot
+     * to avoid races against the writer thread.
+     */
+    public void attachIndexManager(io.onde.store.internal.index.IndexManager im) {
+        Objects.requireNonNull(im, "indexManager");
+        if (this.indexManager != null) {
+            throw new IllegalStateException("IndexManager already attached");
+        }
+        this.indexManager = im;
+    }
+
+    /** The attached {@link io.onde.store.internal.index.IndexManager}, or {@code null}. */
+    public io.onde.store.internal.index.IndexManager indexManager() {
+        return indexManager;
+    }
+
+    /**
      * Install the SegmentRotation lifecycle-event emitter on this context's {@link SegmentManager}.
      * After this call, every rotation fires a signed SegmentRotation event into the new segment as
      * leaf 0 (Q-LE-2 / Q-LE-3) and CAS-advances the chain head to that event's hash.
@@ -382,7 +412,24 @@ public final class ProducerContext implements AutoCloseable {
     public WriteResult writeEvent(
             byte[] payload, byte[] idempotencyToken, List<EventHash> intendedAfter)
             throws IOException {
+        return writeEvent(payload, /* eventType */ "", idempotencyToken, intendedAfter);
+    }
+
+    /**
+     * F-STORE-QUERY-1: eventType-aware overload. {@code eventType} is an out-of-envelope domain
+     * identifier recorded into the D45 query index (cf_type_time) when an {@link
+     * io.onde.store.internal.index.IndexManager} is attached. Empty string skips type indexing
+     * but still records into cf_seq and cf_schema. The event itself is byte-identical to what the
+     * non-eventType overload produces — eventType is index-side only.
+     */
+    public WriteResult writeEvent(
+            byte[] payload,
+            String eventType,
+            byte[] idempotencyToken,
+            List<EventHash> intendedAfter)
+            throws IOException {
         Objects.requireNonNull(payload, "payload");
+        Objects.requireNonNull(eventType, "eventType");
         Objects.requireNonNull(intendedAfter, "intendedAfter");
         if (idempotencyToken != null) {
             Optional<EventHash> existing = cas.getDedupEntry(idempotencyToken);
@@ -390,7 +437,7 @@ public final class ProducerContext implements AutoCloseable {
                 return new WriteResult.Deduplicated(existing.get());
             }
         }
-        OndeEvent event = doWrite(payload, intendedAfter);
+        OndeEvent event = doWrite(payload, intendedAfter, /* schemaHashOverride */ null, eventType);
         if (idempotencyToken != null) {
             // Best-effort put-if-absent. If a concurrent writer with the same token raced us
             // and won, the false return tells us — but we have already written the event and
@@ -576,16 +623,27 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     private OndeEvent doWrite(byte[] payload, List<EventHash> intendedAfter) throws IOException {
-        return doWrite(payload, intendedAfter, /* schemaHashOverride= */ null);
+        return doWrite(payload, intendedAfter, /* schemaHashOverride= */ null, "");
+    }
+
+    /** Legacy 3-arg overload retained for callers that don't supply eventType. */
+    OndeEvent doWrite(byte[] payload, List<EventHash> intendedAfter, byte[] schemaHashOverride)
+            throws IOException {
+        return doWrite(payload, intendedAfter, schemaHashOverride, "");
     }
 
     /**
-     * Internal write path that allows the schema_hash to be overridden per-event. Used by the
-     * by-reference payload mode (PM.01, spec v2.4) so events of the well-known {@link
+     * Internal write path that allows the schema_hash and event_type to be overridden per-event.
+     * Used by the by-reference payload mode (PM.01, spec v2.4) so events of the well-known {@link
      * io.onde.protocol.content.ContentRefSchema#SCHEMA_HASH} can land on a chain whose default
-     * schema is an application schema.
+     * schema is an application schema; and by the eventType-aware {@link #writeEvent(byte[],
+     * String, byte[], List)} so the D45 index is populated synchronously with the append.
      */
-    OndeEvent doWrite(byte[] payload, List<EventHash> intendedAfter, byte[] schemaHashOverride)
+    OndeEvent doWrite(
+            byte[] payload,
+            List<EventHash> intendedAfter,
+            byte[] schemaHashOverride,
+            String eventType)
             throws IOException {
         // Snapshot the caller's list so a later mutation by the caller cannot retroactively
         // change the canonical hash preimage we computed below.
@@ -630,6 +688,13 @@ public final class ProducerContext implements AutoCloseable {
                 continue;
             }
             if (cas.compareAndSwap(headKey, currentHead, newHash)) {
+                // F-STORE-QUERY-1: synchronous index write per D45.6. The index manager is
+                // optional — replication-only followers and legacy tests don't attach one.
+                io.onde.store.internal.index.IndexManager im = this.indexManager;
+                if (im != null) {
+                    im.recordPrimaryAppend(
+                            newHash.toByteArray(), eventType, hlc, activeSchemaHash);
+                }
                 applyFsyncPolicy();
                 return event;
             }
