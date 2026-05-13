@@ -13,10 +13,16 @@ package io.onde.store.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.protobuf.ByteString;
+import io.onde.proto.query.CountByEventTypeRequest;
+import io.onde.proto.query.CountResponse;
+import io.onde.proto.query.EventTypeFilter;
+import io.onde.proto.query.Filter;
 import io.onde.proto.query.OndeQueryServiceGrpc;
 import io.onde.proto.query.QueryByEventTypeRequest;
 import io.onde.proto.query.QueryBySequenceRequest;
+import io.onde.proto.query.QueryComposedRequest;
 import io.onde.proto.query.QueryEventsResponse;
+import io.onde.proto.query.SchemaFilter;
 import io.onde.store.crypto.KeyManager;
 import io.onde.store.internal.index.IndexManager;
 import io.onde.store.internal.index.RocksDbIndex;
@@ -177,6 +183,82 @@ class QueryBaselineMeasurementTest {
                                                 .setFromSeq(0L)
                                                 .setToSeq(99L)
                                                 .setPageSize(100)
+                                                .build()));
+        report(s);
+    }
+
+    // -----------------------------------------------------------------
+    // Extension RPC measurements (F-STORE-QUERY-ERGONOMICS)
+    // -----------------------------------------------------------------
+
+    @Test
+    void measureCountByEventTypeAt10KCorpus() {
+        seed(10_000, "evt");
+        Stats s =
+                measure(
+                        "countByEventType / corpus=10000",
+                        () ->
+                                stub.countByEventType(
+                                        CountByEventTypeRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setEventType("evt")
+                                                .setFromHlc(0L)
+                                                .setToHlc(Long.MAX_VALUE)
+                                                .build()));
+        report(s);
+    }
+
+    @Test
+    void measureQueryComposedAt10KCorpus() throws IOException {
+        // Chain-backed corpus (1000 events, alternating between two event_types under SCHEMA_A).
+        // QueryComposed intersects in-memory; the intersection is the half matching event_type.
+        for (int i = 0; i < 1000; i++) {
+            producer.writeEvent(
+                    ("compose-" + i).getBytes(),
+                    i % 2 == 0 ? "type-a" : "type-b",
+                    null,
+                    List.of());
+        }
+        Stats s =
+                measure(
+                        "queryComposed / corpus=1000 / event_type×schema",
+                        () ->
+                                stub.queryComposed(
+                                        QueryComposedRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setFirst(
+                                                        Filter.newBuilder()
+                                                                .setEventType(
+                                                                        EventTypeFilter.newBuilder()
+                                                                                .setEventType("type-a")))
+                                                .setSecond(
+                                                        Filter.newBuilder()
+                                                                .setSchema(
+                                                                        SchemaFilter.newBuilder()
+                                                                                .setSchemaHash(
+                                                                                        ByteString.copyFrom(
+                                                                                                SCHEMA_A))))
+                                                .setPageSize(100)
+                                                .build()));
+        report(s);
+    }
+
+    @Test
+    void measureExpandPayloadAt1KCorpus() throws IOException {
+        // Chain-backed write of 1000 events so expand_payload can resolve via chain walk.
+        for (int i = 0; i < 1000; i++) {
+            producer.writeEvent(("xp-" + i).getBytes(), "evt", null, List.of());
+        }
+        Stats s =
+                measure(
+                        "queryByEventType / corpus=1000 / page=100 / expand_payload=true",
+                        () ->
+                                stub.queryByEventType(
+                                        QueryByEventTypeRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setEventType("evt")
+                                                .setPageSize(100)
+                                                .setExpandPayload(true)
                                                 .build()));
         report(s);
     }

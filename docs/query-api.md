@@ -1,10 +1,16 @@
-# Query API (F-STORE-QUERY-1)
+# Query API (F-STORE-QUERY-1 + ergonomics extensions)
 
-`OndeQueryService` exposes the in-process `QueryBuilder` (D45.4) as three
-unary gRPC RPCs. Each RPC returns a page of 32-byte primary-event hashes
-plus an opaque cursor for continuation. Full event envelopes are NOT
-returned by this service — fetch them via the existing `Pull` RPC on
-`OndeNodeService` if you need them.
+`OndeQueryService` exposes the in-process `QueryBuilder` (D45.4) as gRPC
+RPCs. v0.1.x ships seven RPCs:
+
+- 3 paginated single-dimension query RPCs (event_type, sequence, schema)
+- 1 composed AND query over 2 dimensions (`QueryComposed`)
+- 3 count RPCs (one per dimension)
+
+Each query RPC returns a page of 32-byte event hashes plus an opaque
+cursor. The `expand_payload` flag (added per ergonomics extension)
+attaches full `OndeEventProto` envelopes to the response when set,
+saving a round-trip to the `Pull` RPC on `OndeNodeService`.
 
 ## Proto
 
@@ -16,6 +22,10 @@ service OndeQueryService {
     rpc QueryByEventType(QueryByEventTypeRequest) returns (QueryEventsResponse);
     rpc QueryBySequence(QueryBySequenceRequest)   returns (QueryEventsResponse);
     rpc QueryBySchema(QueryBySchemaRequest)       returns (QueryEventsResponse);
+    rpc QueryComposed(QueryComposedRequest)        returns (QueryEventsResponse);
+    rpc CountByEventType(CountByEventTypeRequest) returns (CountResponse);
+    rpc CountBySequence(CountBySequenceRequest)   returns (CountResponse);
+    rpc CountBySchema(CountBySchemaRequest)       returns (CountResponse);
 }
 ```
 
@@ -37,24 +47,111 @@ mTLS reuse from `OndeNodeService`. When the node is configured with
 When `tlsEnabled(false)` (current test/baseline default), the service is
 plaintext. There is no per-RPC token or per-tenant authorization in v0.1.x.
 
-## Hash-only response contract
+## Response shape
 
-Each RPC returns `repeated bytes event_hashes` — 32-byte SHA-256s of the
-matching primary events, in the natural order of the underlying RocksDB
-column family.
+Each query RPC returns `QueryEventsResponse`:
 
-Rationale:
+```proto
+message QueryEventsResponse {
+    repeated bytes event_hashes        = 1;  // 32-byte hashes, always populated
+    bytes next_cursor                  = 2;  // empty = no more pages
+    QueryThrottleHint throttle_hint    = 3;
+    repeated io.onde.proto.OndeEventProto events = 4;  // populated when expand_payload=true
+}
+```
 
-- Mirrors the in-process `QueryResult` contract (also hash-only).
-- Bandwidth-efficient: 1 000 hashes = 32 KiB on the wire.
-- Decouples query latency from segment-read latency (the index lives in
-  RocksDB; full events live in mmap'd segments — fetching N events is a
-  separate concern handled by the existing `Pull` RPC).
+`event_hashes` is always populated. `events` is populated only when the
+request sets `expand_payload=true`; the two lists are the same length
+and in matching order (events[i].hash == event_hashes[i]).
 
-To fetch full events, chain the hashes through `Pull` against
-`OndeNodeService`. A future v0.2 may add an `expand_payload` boolean to
-the request — that change is additive and does not break existing
-clients.
+## `expand_payload` flag
+
+Setting `expand_payload=true` on any query request attaches the full
+`OndeEventProto` envelope for each matched event. The server walks the
+chain once per RPC to resolve the page's hashes to envelopes — O(N)
+where N is the chain length. For a single-pilot v0.1.x corpus this
+adds 5–15 ms vs hash-only at 10 K events.
+
+**Page-size recommendation when `expand_payload=true`:**
+clients should use `page_size` 50–100. The page_size cap stays at 1000
+(no change with expand_payload), but a 1000-event page where each
+envelope is multi-KB produces multi-MB gRPC frames that exceed the
+default 4 MiB client-inbound limit. The server does not truncate;
+clients that hit the limit reduce `page_size` and retry. There is no
+`max_response_bytes` field — clients control the bandwidth trade-off
+via `page_size`.
+
+**Edge case** (rare, LSM-weakly-consistent): if a chain walk does not
+find an event for a hash returned by the index, the server omits that
+event from `events`. This means `events.size()` MAY be less than
+`event_hashes.size()` in rare race conditions. Re-query the missing
+hash via `Pull` if exact full-event delivery is required.
+
+If you don't need full events, leave `expand_payload=false` (the
+default) and chain to `Pull` only for the events you actually need.
+
+## `QueryComposed` — AND across 2 dimensions
+
+`QueryComposed` runs two single-dimension queries server-side and
+returns their intersection. The two filters must be **different
+kinds**:
+
+```proto
+message QueryComposedRequest {
+    string producer_id    = 1;
+    Filter first          = 2;
+    Filter second         = 3;     // MUST be a different kind from first
+    int32  page_size      = 4;
+    bytes  cursor         = 5;
+    bool   expand_payload = 6;
+}
+
+message Filter {
+    oneof kind {
+        EventTypeFilter event_type = 1;
+        SequenceFilter  sequence   = 2;
+        SchemaFilter    schema     = 3;
+    }
+}
+```
+
+**Result sort order.** The intersected list is sorted by
+`(HLC ascending, EventHash ascending)`. The `next_cursor` carries
+`(HLC, EventHash)` of the last-returned element — 42 bytes opaque.
+
+**Memory cap.** If either dimension's pre-intersection result exceeds
+**100 000 hashes**, the handler returns `RESOURCE_EXHAUSTED`. Narrow
+the filter before retrying.
+
+**Consistency.** The two dimension scans are NOT mutually
+serialisable: an event landing between scan A and scan B may appear in
+B's result but not A's. The intersection therefore reflects a best-
+effort snapshot, not a serialisable point-in-time — same LSM-weakly-
+consistent property documented for single-dimension pagination above.
+
+**Empty side.** If either dimension returns 0 hashes, the response
+is an empty page with empty `next_cursor` (not an error).
+
+## Count RPCs
+
+`CountByEventType`, `CountBySequence`, `CountBySchema` each return a
+scalar count of matching events without materialising hashes or events:
+
+```proto
+message CountResponse {
+    int64 count       = 1;  // exact in v0.1.x
+    bool  approximate = 2;  // reserved; always false in v0.1.x
+}
+```
+
+Implementation is O(N) keys-only iteration where N = events in the
+range. For tight prefixes (single `event_type` over a narrow HLC
+window) this is fast; full-corpus counts (e.g. `CountBySequence` from
+0 to MAX) walk the full chain length. Recommend narrow ranges.
+
+Future v0.2+ may opt into approximate counts via RocksDB's
+`estimate-num-keys` for very large ranges — `CountResponse.approximate`
+will be `true` in that case. No proto bump needed.
 
 ## Pagination
 

@@ -167,9 +167,46 @@ already verifies that **write** continuity survives failover; the F3
 S5 work item extends that to assert reads return only-valid hashes
 across the promotion window.
 
+## Extension RPC baselines (F-STORE-QUERY-ERGONOMICS)
+
+The three ergonomics extensions (`expand_payload`, `QueryComposed`,
+`CountBy*`) ship in addition to the F1 baseline. Numbers captured
+2026-05-13 by `QueryBaselineMeasurementTest`.
+
+| Scenario | p50 | p95 | p99 | max | n |
+|---|---|---|---|---|---|
+| `QueryByEventType` / corpus = 1 000 / page = 100 / `expand_payload=true` | 0.968 ms | 1.970 ms | 2.476 ms | 7.543 ms | 1000 |
+| `QueryComposed` (event_type × schema) / 1K chain-backed corpus / page = 100 | 1.069 ms | 2.548 ms | 3.005 ms | 7.952 ms | 1000 |
+| `CountByEventType` / corpus = 10 000 / unbounded HLC range | 3.746 ms | 9.031 ms | 13.282 ms | 30.321 ms | 1000 |
+
+**Observations:**
+
+- `expand_payload=true` at corpus = 1 000 / page = 100 measured p99 =
+  2.476 ms — **lower than the hash-only F1 baseline at the same
+  corpus** (4.517 ms). This is because the chain walk completes in
+  sub-millisecond on a 1K-event chain; the Map+wrap allocation cost
+  is dominated by the RocksDB seek path. **Estimate from the design
+  doc (+5-15 ms at N=10K) remains the right ballpark for larger
+  corpora** but at 1K it's free.
+- `QueryComposed` (intersection of two 500-hash sides) measures
+  p99 = 3.005 ms — comparable to single-dimension `QueryByEventType`
+  at 1K. The intersection cost is dominated by the two
+  `QueryBuilder.execute()` calls; the HashSet build + filter +
+  HLC-sort is sub-millisecond at 1K.
+- `CountByEventType` over a 10 000-event corpus (unbounded HLC range)
+  measures p99 = 13.282 ms. Keys-only iteration walks every key in
+  the range. Narrow HLC windows would reduce this proportionally.
+  For pilots that need sub-ms counts on large corpora, the
+  `approximate` field in `CountResponse` is the future hook for a
+  RocksDB `estimate-num-keys`-based fast path.
+
+The full sweep at corpus = 10 000 page = 1000 now measures **362.68 ms
+wall** (was 387 ms) — within noise of the earlier baseline.
+
 ## Update history
 
 | Date | Change | Author |
 |---|---|---|
 | 2026-05-13 | Initial capture (F-STORE-QUERY-1 ship) | Phase 2 implementation |
 | 2026-05-13 | Add F-STORE-QUERY-3 γ concurrent characterization (S1–S4); S5 deferred | Phase 2 implementation |
+| 2026-05-13 | Add F-STORE-QUERY-ERGONOMICS extension RPC baselines (`expand_payload`, `QueryComposed`, `CountBy*`) | Phase 2 ergonomics |
