@@ -16,6 +16,10 @@ import com.google.protobuf.ByteString;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
+import io.onde.proto.query.CountByEventTypeRequest;
+import io.onde.proto.query.CountBySchemaRequest;
+import io.onde.proto.query.CountBySequenceRequest;
+import io.onde.proto.query.CountResponse;
 import io.onde.proto.query.QueryByEventTypeRequest;
 import io.onde.proto.query.QueryBySchemaRequest;
 import io.onde.proto.query.QueryBySequenceRequest;
@@ -198,6 +202,141 @@ class OndeQueryServiceImplTest {
     }
 
     // -----------------------------------------------------------------
+    // expand_payload (default-false behaviour at handler level — real
+    // events resolution is in OndeQueryServiceIntegrationTest because
+    // the unit-test corpus is index-only, not chain-backed)
+    // -----------------------------------------------------------------
+
+    @Test
+    void expandPayloadDefaultFalseLeavesEventsListEmpty() {
+        indexManager.recordPrimaryAppend(repeated((byte) 0x01), "evt", 100L, SCHEMA_A);
+
+        QueryEventsResponse out =
+                invokeByEventType(
+                        QueryByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("evt")
+                                .build());
+        assertThat(out.getEventHashesCount()).isEqualTo(1);
+        assertThat(out.getEventsCount()).isZero();
+    }
+
+    @Test
+    void expandPayloadTrueWithIndexOnlyCorpusReturnsEventHashesButZeroEvents() {
+        // Index-only corpus (no chain-backed events). expand_payload=true should still
+        // return hashes; the chain walk finds no matching events and returns events list
+        // smaller than hashes list — documented LSM edge case.
+        indexManager.recordPrimaryAppend(repeated((byte) 0x01), "evt", 100L, SCHEMA_A);
+
+        QueryEventsResponse out =
+                invokeByEventType(
+                        QueryByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("evt")
+                                .setExpandPayload(true)
+                                .build());
+        assertThat(out.getEventHashesCount()).isEqualTo(1);
+        assertThat(out.getEventsCount()).isZero();
+    }
+
+    // -----------------------------------------------------------------
+    // COUNT RPCs (Bloc 3)
+    // -----------------------------------------------------------------
+
+    @Test
+    void countByEventTypeReturnsExactMatchCount() {
+        for (int i = 0; i < 7; i++) {
+            indexManager.recordPrimaryAppend(repeated((byte) i), "payment.processed", i, SCHEMA_A);
+        }
+        for (int i = 0; i < 3; i++) {
+            indexManager.recordPrimaryAppend(repeated((byte) (50 + i)), "order.placed", i, SCHEMA_A);
+        }
+
+        CountResponse out =
+                invokeCountByEventType(
+                        CountByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("payment.processed")
+                                .build());
+        assertThat(out.getCount()).isEqualTo(7L);
+        assertThat(out.getApproximate()).isFalse();
+    }
+
+    @Test
+    void countBySequenceRangeReturnsExactCount() {
+        for (int i = 0; i < 20; i++) {
+            indexManager.recordPrimaryAppend(repeated((byte) i), "evt", i, SCHEMA_A);
+        }
+
+        CountResponse out =
+                invokeCountBySequence(
+                        CountBySequenceRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setFromSeq(5L)
+                                .setToSeq(14L)
+                                .build());
+        assertThat(out.getCount()).isEqualTo(10L);
+    }
+
+    @Test
+    void countBySchemaReturnsExactMatchCount() {
+        byte[] schemaB = repeated((byte) 0xBB);
+        for (int i = 0; i < 12; i++) {
+            indexManager.recordPrimaryAppend(repeated((byte) i), "evt", i, SCHEMA_A);
+        }
+        for (int i = 0; i < 5; i++) {
+            indexManager.recordPrimaryAppend(repeated((byte) (50 + i)), "evt", i, schemaB);
+        }
+
+        CountResponse out =
+                invokeCountBySchema(
+                        CountBySchemaRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setSchemaHash(ByteString.copyFrom(SCHEMA_A))
+                                .build());
+        assertThat(out.getCount()).isEqualTo(12L);
+    }
+
+    @Test
+    void countOverEmptyRangeReturnsZero() {
+        indexManager.recordPrimaryAppend(repeated((byte) 0x01), "evt", 100L, SCHEMA_A);
+
+        CountResponse out =
+                invokeCountByEventType(
+                        CountByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("never-emitted")
+                                .build());
+        assertThat(out.getCount()).isZero();
+    }
+
+    @Test
+    void countByEventTypeRejectsEmptyEventType() {
+        StatusRuntimeException err =
+                expectCountError(
+                        () ->
+                                invokeCountByEventType(
+                                        CountByEventTypeRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setEventType("")
+                                                .build()));
+        assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+    }
+
+    @Test
+    void countBySchemaRejectsWrongLength() {
+        StatusRuntimeException err =
+                expectCountError(
+                        () ->
+                                invokeCountBySchema(
+                                        CountBySchemaRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setSchemaHash(ByteString.copyFrom(new byte[16]))
+                                                .build()));
+        assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+    }
+
+    // -----------------------------------------------------------------
     // Validation paths
     // -----------------------------------------------------------------
 
@@ -357,6 +496,37 @@ class OndeQueryServiceImplTest {
         return obs.unwrap();
     }
 
+    private CountResponse invokeCountByEventType(CountByEventTypeRequest req) {
+        CountObserver obs = new CountObserver();
+        service.countByEventType(req, obs);
+        return obs.unwrap();
+    }
+
+    private CountResponse invokeCountBySequence(CountBySequenceRequest req) {
+        CountObserver obs = new CountObserver();
+        service.countBySequence(req, obs);
+        return obs.unwrap();
+    }
+
+    private CountResponse invokeCountBySchema(CountBySchemaRequest req) {
+        CountObserver obs = new CountObserver();
+        service.countBySchema(req, obs);
+        return obs.unwrap();
+    }
+
+    private StatusRuntimeException expectCountError(Runnable r) {
+        try {
+            r.run();
+            throw new AssertionError("expected an error but call completed successfully");
+        } catch (AssertionError e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof StatusRuntimeException sre) {
+                return sre;
+            }
+            throw e;
+        }
+    }
+
     private StatusRuntimeException expectError(Runnable r) {
         try {
             r.run();
@@ -406,6 +576,37 @@ class OndeQueryServiceImplTest {
             }
             if (value.get() == null) {
                 throw new AssertionError("RPC produced neither a value nor an error");
+            }
+            return value.get();
+        }
+    }
+
+    /** Same shape as {@link CollectingObserver} but for the Count RPCs. */
+    private static final class CountObserver implements StreamObserver<CountResponse> {
+        final AtomicReference<CountResponse> value = new AtomicReference<>();
+        final AtomicReference<Throwable> err = new AtomicReference<>();
+
+        @Override
+        public void onNext(CountResponse v) {
+            value.set(v);
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            err.set(t);
+        }
+
+        @Override
+        public void onCompleted() {}
+
+        CountResponse unwrap() {
+            if (err.get() != null) {
+                AssertionError ae = new AssertionError("Count RPC emitted error");
+                ae.initCause(err.get());
+                throw ae;
+            }
+            if (value.get() == null) {
+                throw new AssertionError("Count RPC produced neither a value nor an error");
             }
             return value.get();
         }

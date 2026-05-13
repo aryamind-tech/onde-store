@@ -342,6 +342,81 @@ public final class RocksDbIndex implements AutoCloseable {
         return new Page(out, nextStartKey);
     }
 
+    // -------------------------------------------------------------------------
+    // Count helpers (F-STORE-QUERY-ERGONOMICS COUNT RPCs)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Count matching keys in {@code cf_type_time} for {@code eventType} within HLC range
+     * [{@code fromHlc}, {@code toHlc}] inclusive. Keys-only iteration — no value materialisation.
+     */
+    public long countByEventType(String eventType, long fromHlc, long toHlc) {
+        ensureOpen();
+        Objects.requireNonNull(eventType, "eventType");
+        if (eventType.isEmpty()) {
+            throw new IllegalArgumentException("eventType must not be empty");
+        }
+        if (fromHlc > toHlc) {
+            throw new IllegalArgumentException("fromHlc > toHlc: " + fromHlc + " > " + toHlc);
+        }
+        byte[] prefix = encodeTypeTimePrefix(eventType);
+        byte[] startKey = encodeTypeTimeKey(eventType, fromHlc, 0L);
+        byte[] endKey = encodeTypeTimeKey(eventType, toHlc, Long.MAX_VALUE);
+        return countRange(typeTimeCf, prefix, startKey, endKey);
+    }
+
+    /** Count matching keys in {@code cf_seq} for {@code [fromSeq, toSeq]} inclusive. */
+    public long countBySeq(long fromSeq, long toSeq) {
+        ensureOpen();
+        if (fromSeq > toSeq) {
+            throw new IllegalArgumentException("fromSeq > toSeq: " + fromSeq + " > " + toSeq);
+        }
+        byte[] startKey = encodeSeqKey(fromSeq);
+        byte[] endKey = encodeSeqKey(toSeq);
+        return countRange(seqCf, /* prefix */ null, startKey, endKey);
+    }
+
+    /** Count matching keys in {@code cf_schema} for {@code schemaHash} + HLC range. */
+    public long countBySchema(byte[] schemaHash, long fromHlc, long toHlc) {
+        ensureOpen();
+        Objects.requireNonNull(schemaHash, "schemaHash");
+        if (schemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
+        }
+        if (fromHlc > toHlc) {
+            throw new IllegalArgumentException("fromHlc > toHlc: " + fromHlc + " > " + toHlc);
+        }
+        byte[] startKey = encodeSchemaKey(schemaHash, fromHlc);
+        byte[] endKey = encodeSchemaKey(schemaHash, toHlc);
+        byte[] prefix = Arrays.copyOf(schemaHash, EventHash.LENGTH);
+        return countRange(schemaCf, prefix, startKey, endKey);
+    }
+
+    /**
+     * Keys-only iteration counting matches in [{@code startKey}, {@code endKey}] inclusive,
+     * bounded by {@code prefix} (may be null). O(N) where N = matches; no value materialisation.
+     */
+    private long countRange(
+            ColumnFamilyHandle cf, byte[] prefix, byte[] startKey, byte[] endKey) {
+        long count = 0L;
+        try (RocksIterator it = db.newIterator(cf, readOptions)) {
+            it.seek(startKey);
+            while (it.isValid()) {
+                byte[] key = it.key();
+                if (prefix != null && !startsWith(key, prefix)) {
+                    break;
+                }
+                if (Arrays.compareUnsigned(key, endKey) > 0) {
+                    break;
+                }
+                count++;
+                it.next();
+            }
+        }
+        return count;
+    }
+
     /**
      * Drop every entry across all three CFs. Used by {@link IndexManager} during D45.5 rebuild
      * recovery — caller wipes the CFs then re-inserts via chain replay.

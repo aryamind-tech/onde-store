@@ -15,8 +15,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
+import io.onde.proto.query.EventTypeFilter;
+import io.onde.proto.query.Filter;
 import io.onde.proto.query.QueryByEventTypeRequest;
+import io.onde.proto.query.QueryComposedRequest;
 import io.onde.proto.query.QueryEventsResponse;
+import io.onde.proto.query.SequenceFilter;
 import io.onde.store.crypto.KeyManager;
 import io.onde.store.internal.index.IndexManager;
 import io.onde.store.internal.index.RocksDbIndex;
@@ -38,6 +42,33 @@ import org.junit.jupiter.api.io.TempDir;
 class BackupQueryServiceImplTest {
 
     @TempDir Path tmp;
+
+    @Test
+    void composedRejectsWithUnavailableBeforePromotion() {
+        AtomicBoolean promoted = new AtomicBoolean(false);
+        BackupQueryServiceImpl service = new BackupQueryServiceImpl(promoted);
+
+        Capture cap = new Capture();
+        service.queryComposed(
+                QueryComposedRequest.newBuilder()
+                        .setProducerId("any")
+                        .setFirst(
+                                Filter.newBuilder()
+                                        .setEventType(
+                                                EventTypeFilter.newBuilder().setEventType("evt")))
+                        .setSecond(
+                                Filter.newBuilder()
+                                        .setSequence(
+                                                SequenceFilter.newBuilder()
+                                                        .setFromSeq(0L)
+                                                        .setToSeq(100L)))
+                        .build(),
+                cap);
+
+        assertThat(cap.err.get()).isInstanceOf(StatusRuntimeException.class);
+        StatusRuntimeException sre = (StatusRuntimeException) cap.err.get();
+        assertThat(sre.getStatus().getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+    }
 
     @Test
     void rejectsWithUnavailableBeforePromotion() {

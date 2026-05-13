@@ -17,11 +17,18 @@ import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.onde.proto.query.EventTypeFilter;
+import io.onde.proto.query.Filter;
 import io.onde.proto.query.OndeQueryServiceGrpc;
 import io.onde.proto.query.QueryByEventTypeRequest;
 import io.onde.proto.query.QueryBySchemaRequest;
 import io.onde.proto.query.QueryBySequenceRequest;
+import io.onde.proto.query.QueryComposedRequest;
 import io.onde.proto.query.QueryEventsResponse;
+import io.onde.proto.query.SchemaFilter;
+import io.onde.proto.query.SequenceFilter;
 import io.onde.protocol.event.OndeEvent;
 import io.onde.protocol.producer.WriteResult;
 import io.onde.store.crypto.KeyManager;
@@ -213,6 +220,336 @@ class OndeQueryServiceIntegrationTest {
     }
 
     @Test
+    void expandPayloadReturnsFullEnvelopesInHashOrder() throws IOException {
+        // 100 chain-backed events of one type. expand_payload=true should return both
+        // event_hashes (length 100) and events (length 100), with each event's hash
+        // matching the corresponding entry in event_hashes at the same index.
+        List<byte[]> writtenHashes = new ArrayList<>();
+        List<String> writtenPayloads = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            String payload = "expand-" + i;
+            WriteResult r = producer.writeEvent(payload.getBytes(), "evt", null, List.of());
+            OndeEvent ev = ((WriteResult.Written) r).event();
+            writtenHashes.add(ev.hash().toByteArray());
+            writtenPayloads.add(payload);
+        }
+
+        QueryEventsResponse out =
+                stub.queryByEventType(
+                        QueryByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("evt")
+                                .setFromHlc(0L)
+                                .setToHlc(Long.MAX_VALUE)
+                                .setPageSize(100)
+                                .setExpandPayload(true)
+                                .build());
+
+        assertThat(out.getEventHashesCount()).isEqualTo(100);
+        assertThat(out.getEventsCount()).isEqualTo(100);
+
+        // Hash-to-event correspondence: events[i].hash == event_hashes[i].
+        for (int i = 0; i < 100; i++) {
+            assertThat(out.getEvents(i).getHash().toByteArray())
+                    .as("events[%d] hash must match event_hashes[%d]", i, i)
+                    .isEqualTo(out.getEventHashes(i).toByteArray());
+        }
+
+        // Payload round-trip: each returned event carries the payload we wrote.
+        for (int i = 0; i < 100; i++) {
+            String payload = new String(out.getEvents(i).getPayload().toByteArray());
+            assertThat(writtenPayloads).contains(payload);
+        }
+    }
+
+    @Test
+    void expandPayloadFalsePreservesHashOnlyBehaviour() throws IOException {
+        for (int i = 0; i < 10; i++) {
+            producer.writeEvent(("hash-only-" + i).getBytes(), "evt", null, List.of());
+        }
+
+        QueryEventsResponse out =
+                stub.queryByEventType(
+                        QueryByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("evt")
+                                .setFromHlc(0L)
+                                .setToHlc(Long.MAX_VALUE)
+                                .setPageSize(100)
+                                .setExpandPayload(false)
+                                .build());
+        assertThat(out.getEventHashesCount()).isEqualTo(10);
+        assertThat(out.getEventsCount()).isZero();
+    }
+
+    @Test
+    void expandPayloadAcrossAllThreeRpcs() throws IOException {
+        // Each RPC must populate events when expand_payload=true. Small corpus per RPC
+        // type to keep the test under a second.
+        producer.setActiveSchema(SCHEMA_A);
+        for (int i = 0; i < 5; i++) {
+            producer.writeEvent(("trio-" + i).getBytes(), "trio.evt", null, List.of());
+        }
+
+        QueryEventsResponse byType =
+                stub.queryByEventType(
+                        QueryByEventTypeRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setEventType("trio.evt")
+                                .setExpandPayload(true)
+                                .build());
+        assertThat(byType.getEventsCount()).isEqualTo(5);
+
+        QueryEventsResponse bySeq =
+                stub.queryBySequence(
+                        QueryBySequenceRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setFromSeq(0L)
+                                .setToSeq(Long.MAX_VALUE)
+                                .setExpandPayload(true)
+                                .build());
+        assertThat(bySeq.getEventsCount()).isEqualTo(5);
+
+        QueryEventsResponse bySchema =
+                stub.queryBySchema(
+                        QueryBySchemaRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setSchemaHash(ByteString.copyFrom(SCHEMA_A))
+                                .setExpandPayload(true)
+                                .build());
+        assertThat(bySchema.getEventsCount()).isEqualTo(5);
+    }
+
+    // -----------------------------------------------------------------
+    // QueryComposed (AND over 2 dimensions)
+    // -----------------------------------------------------------------
+
+    @Test
+    void composedEventTypeAndSchemaReturnsIntersection() throws IOException {
+        // 100 events under SCHEMA_A: 50 "payment.processed" + 50 "order.placed".
+        // 50 events under SCHEMA_B all "payment.processed".
+        producer.setActiveSchema(SCHEMA_A);
+        for (int i = 0; i < 100; i++) {
+            String evType = i < 50 ? "payment.processed" : "order.placed";
+            producer.writeEvent(("a-" + i).getBytes(), evType, null, List.of());
+        }
+        producer.setActiveSchema(SCHEMA_B);
+        for (int i = 0; i < 50; i++) {
+            producer.writeEvent(("b-" + i).getBytes(), "payment.processed", null, List.of());
+        }
+
+        // event_type=payment.processed AND schema_hash=SCHEMA_A → 50 events.
+        QueryEventsResponse out =
+                stub.queryComposed(
+                        QueryComposedRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setFirst(
+                                        Filter.newBuilder()
+                                                .setEventType(
+                                                        EventTypeFilter.newBuilder()
+                                                                .setEventType("payment.processed")))
+                                .setSecond(
+                                        Filter.newBuilder()
+                                                .setSchema(
+                                                        SchemaFilter.newBuilder()
+                                                                .setSchemaHash(
+                                                                        ByteString.copyFrom(SCHEMA_A))))
+                                .setPageSize(100)
+                                .build());
+
+        assertThat(out.getEventHashesCount()).isEqualTo(50);
+        assertThat(out.getNextCursor().isEmpty()).isTrue();
+    }
+
+    @Test
+    void composedEventTypeAndSequenceReturnsIntersection() throws IOException {
+        // 100 events alternating two types; we filter to "evt-A" AND seq range [10, 30].
+        // Half the writes are "evt-A" (even indices) so seqs are 0, 2, 4, ..., 98 for evt-A,
+        // and 1, 3, ..., 99 for "evt-B". Intersected with seq in [10, 30] → evt-A seqs
+        // {10, 12, 14, ..., 30} = 11 events.
+        for (int i = 0; i < 100; i++) {
+            producer.writeEvent(
+                    ("compose-seq-" + i).getBytes(),
+                    i % 2 == 0 ? "evt-A" : "evt-B",
+                    null,
+                    List.of());
+        }
+
+        QueryEventsResponse out =
+                stub.queryComposed(
+                        QueryComposedRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setFirst(
+                                        Filter.newBuilder()
+                                                .setEventType(
+                                                        EventTypeFilter.newBuilder()
+                                                                .setEventType("evt-A")))
+                                .setSecond(
+                                        Filter.newBuilder()
+                                                .setSequence(
+                                                        SequenceFilter.newBuilder()
+                                                                .setFromSeq(10L)
+                                                                .setToSeq(30L)))
+                                .setPageSize(100)
+                                .build());
+
+        assertThat(out.getEventHashesCount()).isEqualTo(11);
+    }
+
+    @Test
+    void composedRejectsSameKindFilters() throws IOException {
+        producer.writeEvent("x".getBytes(), "evt", null, List.of());
+
+        StatusRuntimeException err =
+                catchGrpc(
+                        () ->
+                                stub.queryComposed(
+                                        QueryComposedRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setFirst(
+                                                        Filter.newBuilder()
+                                                                .setEventType(
+                                                                        EventTypeFilter.newBuilder()
+                                                                                .setEventType("evt")))
+                                                .setSecond(
+                                                        Filter.newBuilder()
+                                                                .setEventType(
+                                                                        EventTypeFilter.newBuilder()
+                                                                                .setEventType("evt")))
+                                                .build()));
+        assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+        assertThat(err.getStatus().getDescription()).contains("different kinds");
+    }
+
+    @Test
+    void composedRejectsMissingFilterKind() throws IOException {
+        producer.writeEvent("x".getBytes(), "evt", null, List.of());
+
+        StatusRuntimeException err =
+                catchGrpc(
+                        () ->
+                                stub.queryComposed(
+                                        QueryComposedRequest.newBuilder()
+                                                .setProducerId(PRODUCER)
+                                                .setFirst(
+                                                        Filter.newBuilder()
+                                                                .setEventType(
+                                                                        EventTypeFilter.newBuilder()
+                                                                                .setEventType("evt")))
+                                                // second filter intentionally empty
+                                                .build()));
+        assertThat(err.getStatus().getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+    }
+
+    @Test
+    void composedReturnsEmptyWhenEitherDimensionEmpty() throws IOException {
+        for (int i = 0; i < 10; i++) {
+            producer.writeEvent(("compose-empty-" + i).getBytes(), "evt", null, List.of());
+        }
+
+        QueryEventsResponse out =
+                stub.queryComposed(
+                        QueryComposedRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setFirst(
+                                        Filter.newBuilder()
+                                                .setEventType(
+                                                        EventTypeFilter.newBuilder()
+                                                                .setEventType("does-not-exist")))
+                                .setSecond(
+                                        Filter.newBuilder()
+                                                .setSequence(
+                                                        SequenceFilter.newBuilder()
+                                                                .setFromSeq(0L)
+                                                                .setToSeq(Long.MAX_VALUE)))
+                                .build());
+        assertThat(out.getEventHashesCount()).isZero();
+        assertThat(out.getNextCursor().isEmpty()).isTrue();
+    }
+
+    @Test
+    void composedPagesThroughLargeIntersection() throws IOException {
+        // 250 events all "evt", all under SCHEMA_A. Composed query = event_type AND schema =>
+        // returns all 250. Paginate at page_size=80 → 3 pages of 80/80/80 + final 10.
+        producer.setActiveSchema(SCHEMA_A);
+        for (int i = 0; i < 250; i++) {
+            producer.writeEvent(("paged-" + i).getBytes(), "evt", null, List.of());
+        }
+
+        int totalReturned = 0;
+        ByteString cursor = ByteString.EMPTY;
+        Set<String> seen = new HashSet<>();
+        int pages = 0;
+        while (true) {
+            QueryEventsResponse out =
+                    stub.queryComposed(
+                            QueryComposedRequest.newBuilder()
+                                    .setProducerId(PRODUCER)
+                                    .setFirst(
+                                            Filter.newBuilder()
+                                                    .setEventType(
+                                                            EventTypeFilter.newBuilder()
+                                                                    .setEventType("evt")))
+                                    .setSecond(
+                                            Filter.newBuilder()
+                                                    .setSchema(
+                                                            SchemaFilter.newBuilder()
+                                                                    .setSchemaHash(
+                                                                            ByteString.copyFrom(
+                                                                                    SCHEMA_A))))
+                                    .setPageSize(80)
+                                    .setCursor(cursor)
+                                    .build());
+            for (ByteString h : out.getEventHashesList()) {
+                String hex = bytesToHex(h.toByteArray());
+                assertThat(seen.add(hex))
+                        .as("duplicate hash across composed pages")
+                        .isTrue();
+                totalReturned++;
+            }
+            pages++;
+            if (out.getNextCursor().isEmpty()) break;
+            cursor = out.getNextCursor();
+            if (pages > 10) {
+                throw new AssertionError("composed pagination did not terminate");
+            }
+        }
+        assertThat(totalReturned).isEqualTo(250);
+    }
+
+    @Test
+    void composedExpandPayloadReturnsFullEnvelopes() throws IOException {
+        producer.setActiveSchema(SCHEMA_A);
+        for (int i = 0; i < 25; i++) {
+            producer.writeEvent(("expand-compose-" + i).getBytes(), "evt", null, List.of());
+        }
+
+        QueryEventsResponse out =
+                stub.queryComposed(
+                        QueryComposedRequest.newBuilder()
+                                .setProducerId(PRODUCER)
+                                .setFirst(
+                                        Filter.newBuilder()
+                                                .setEventType(
+                                                        EventTypeFilter.newBuilder()
+                                                                .setEventType("evt")))
+                                .setSecond(
+                                        Filter.newBuilder()
+                                                .setSchema(
+                                                        SchemaFilter.newBuilder()
+                                                                .setSchemaHash(
+                                                                        ByteString.copyFrom(SCHEMA_A))))
+                                .setExpandPayload(true)
+                                .build());
+        assertThat(out.getEventHashesCount()).isEqualTo(25);
+        assertThat(out.getEventsCount()).isEqualTo(25);
+        for (int i = 0; i < 25; i++) {
+            assertThat(out.getEvents(i).getHash().toByteArray())
+                    .isEqualTo(out.getEventHashes(i).toByteArray());
+        }
+    }
+
+    @Test
     void concurrentReadAndWriteReturnsConsistentResults() throws Exception {
         // Pre-seed 200 events so the reader has something to find immediately.
         for (int i = 0; i < 200; i++) {
@@ -290,6 +627,16 @@ class OndeQueryServiceIntegrationTest {
 
     private interface PageFn {
         QueryEventsResponse page(ByteString cursor);
+    }
+
+    /** Catch a gRPC blocking-stub call that should fail with a {@link StatusRuntimeException}. */
+    private static StatusRuntimeException catchGrpc(Runnable r) {
+        try {
+            r.run();
+            throw new AssertionError("expected StatusRuntimeException, got success");
+        } catch (StatusRuntimeException e) {
+            return e;
+        }
     }
 
     private static List<byte[]> drain(PageFn fn) {

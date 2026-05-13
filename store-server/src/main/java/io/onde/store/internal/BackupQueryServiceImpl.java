@@ -12,10 +12,15 @@ package io.onde.store.internal;
 
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import io.onde.proto.query.CountByEventTypeRequest;
+import io.onde.proto.query.CountBySchemaRequest;
+import io.onde.proto.query.CountBySequenceRequest;
+import io.onde.proto.query.CountResponse;
 import io.onde.proto.query.OndeQueryServiceGrpc;
 import io.onde.proto.query.QueryByEventTypeRequest;
 import io.onde.proto.query.QueryBySchemaRequest;
 import io.onde.proto.query.QueryBySequenceRequest;
+import io.onde.proto.query.QueryComposedRequest;
 import io.onde.proto.query.QueryEventsResponse;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -72,6 +77,49 @@ public final class BackupQueryServiceImpl extends OndeQueryServiceGrpc.OndeQuery
             return;
         }
         delegate.queryBySchema(request, response);
+    }
+
+    @Override
+    public void queryComposed(
+            QueryComposedRequest request, StreamObserver<QueryEventsResponse> response) {
+        if (rejectIfBackup(response)) {
+            return;
+        }
+        delegate.queryComposed(request, response);
+    }
+
+    @Override
+    public void countByEventType(
+            CountByEventTypeRequest request, StreamObserver<CountResponse> response) {
+        if (rejectIfBackupCount(response)) return;
+        delegate.countByEventType(request, response);
+    }
+
+    @Override
+    public void countBySequence(
+            CountBySequenceRequest request, StreamObserver<CountResponse> response) {
+        if (rejectIfBackupCount(response)) return;
+        delegate.countBySequence(request, response);
+    }
+
+    @Override
+    public void countBySchema(
+            CountBySchemaRequest request, StreamObserver<CountResponse> response) {
+        if (rejectIfBackupCount(response)) return;
+        delegate.countBySchema(request, response);
+    }
+
+    private boolean rejectIfBackupCount(StreamObserver<CountResponse> response) {
+        if (!promoted.get() || delegate == null) {
+            response.onError(
+                    Status.UNAVAILABLE
+                            .withDescription(
+                                    "this node is a backup — query the primary "
+                                            + "(F-STORE-QUERY-1 A4 — primary-only routing)")
+                            .asRuntimeException());
+            return true;
+        }
+        return false;
     }
 
     private boolean rejectIfBackup(StreamObserver<QueryEventsResponse> response) {

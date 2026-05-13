@@ -19,6 +19,10 @@ syntax = "proto3";
 
 package io.onde.proto.query;
 
+// OndeEventProto lives in onde_node.proto / io.onde.proto. Imported so
+// QueryEventsResponse can carry full envelopes when expand_payload=true.
+import "onde_node.proto";
+
 option java_package = "io.onde.proto.query";
 option java_multiple_files = true;
 option java_outer_classname = "OndeQueryProto";
@@ -35,50 +39,146 @@ service OndeQueryService {
     // Range scan over cf_schema. Filters by schema_hash (exact match)
     // and HLC interval [from_hlc, to_hlc] inclusive.
     rpc QueryBySchema(QueryBySchemaRequest) returns (QueryEventsResponse);
+
+    // Composed AND filter — exactly two different-kind filters intersected
+    // in-memory server-side. Per-dimension result cap 100K hashes; exceeding
+    // returns RESOURCE_EXHAUSTED. Sorted by (HLC, EventHash) for stable
+    // pagination. See onde-store/docs/query-api.md for use cases.
+    rpc QueryComposed(QueryComposedRequest) returns (QueryEventsResponse);
+
+    // Count events matching a single-dimension filter. O(N) keys-only
+    // RocksDB iteration where N = events in the range. No cursor; returns
+    // a scalar count plus an "approximate" bool (always false in v0.1.x,
+    // reserved for future RocksDB approximate-count optimisations).
+    rpc CountByEventType(CountByEventTypeRequest) returns (CountResponse);
+    rpc CountBySequence(CountBySequenceRequest)   returns (CountResponse);
+    rpc CountBySchema(CountBySchemaRequest)       returns (CountResponse);
 }
 
 message QueryByEventTypeRequest {
-    string producer_id = 1;       // routing identifier; primary serves
-    string event_type  = 2;       // UTF-8, <=256 bytes (matches IndexEntry)
-    int64  from_hlc    = 3;       // inclusive; 0 = unset = beginning
-    int64  to_hlc      = 4;       // inclusive; 0 = unset = end (Long.MAX_VALUE)
-    int32  page_size   = 5;       // default 100, max 1000
-    bytes  cursor      = 6;       // opaque continuation; empty = first page
+    string producer_id    = 1;    // routing identifier; primary serves
+    string event_type     = 2;    // UTF-8, <=256 bytes (matches IndexEntry)
+    int64  from_hlc       = 3;    // inclusive; 0 = unset = beginning
+    int64  to_hlc         = 4;    // inclusive; 0 = unset = end (Long.MAX_VALUE)
+    int32  page_size      = 5;    // default 100, max 1000
+    bytes  cursor         = 6;    // opaque continuation; empty = first page
+    bool   expand_payload = 7;    // when true, response.events carries full envelopes
 }
 
 message QueryBySequenceRequest {
-    string producer_id = 1;
-    int64  from_seq    = 2;       // inclusive
-    int64  to_seq      = 3;       // inclusive; 0 = unset = end
-    int32  page_size   = 4;
-    bytes  cursor      = 5;
+    string producer_id    = 1;
+    int64  from_seq       = 2;    // inclusive
+    int64  to_seq         = 3;    // inclusive; 0 = unset = end
+    int32  page_size      = 4;
+    bytes  cursor         = 5;
+    bool   expand_payload = 6;
 }
 
 message QueryBySchemaRequest {
-    string producer_id = 1;
-    bytes  schema_hash = 2;       // 32 bytes; required
-    int64  from_hlc    = 3;
-    int64  to_hlc      = 4;
-    int32  page_size   = 5;
-    bytes  cursor      = 6;
+    string producer_id    = 1;
+    bytes  schema_hash    = 2;    // 32 bytes; required
+    int64  from_hlc       = 3;
+    int64  to_hlc         = 4;
+    int32  page_size      = 5;
+    bytes  cursor         = 6;
+    bool   expand_payload = 7;
 }
 
 message QueryEventsResponse {
-    // 32-byte event hashes in natural index order. Client fetches full
-    // events via existing Pull RPC if it needs envelopes/payloads.
+    // 32-byte event hashes in natural index order. Always populated.
     repeated bytes event_hashes = 1;
 
     // Opaque continuation. Empty when there are no more pages.
-    // Server-side encoding: [1B version_tag][raw RocksDB key bytes].
+    // Server-side encoding: [1B version_tag][1B rpc_discriminator][raw key bytes].
     // Clients MUST NOT decode or interpret this; treat as opaque.
     bytes next_cursor = 2;
 
     // Backpressure hint. Mirrors AppendResponse.WriteThrottleHint shape.
     QueryThrottleHint throttle_hint = 3;
 
+    // Full event envelopes — populated only when the request set
+    // expand_payload=true. Same order and length as event_hashes when
+    // present; empty when expand_payload=false. Adding expand_payload to
+    // a query costs one chain walk per RPC (O(N) where N = chain length);
+    // recommend page_size 50-100 with expand_payload to keep responses
+    // bandwidth-reasonable.
+    repeated io.onde.proto.OndeEventProto events = 4;
+
     enum QueryThrottleHint {
         NONE      = 0;
         SLOW_DOWN = 1;
         BACK_OFF  = 2;
     }
+}
+
+// -----------------------------------------------------------------------
+// QueryComposed (F-STORE-QUERY-ERGONOMICS, AND composé over 2 dimensions)
+// -----------------------------------------------------------------------
+
+message QueryComposedRequest {
+    string producer_id    = 1;
+    Filter first          = 2;
+    Filter second         = 3;     // MUST be a different kind from first
+    int32  page_size      = 4;     // default 100, max 1000
+    bytes  cursor         = 5;     // opaque continuation; empty = first page
+    bool   expand_payload = 6;     // same semantics as the 3 single-dim RPCs
+}
+
+// A single filter dimension. Exactly one of the oneof fields must be set.
+message Filter {
+    oneof kind {
+        EventTypeFilter event_type = 1;
+        SequenceFilter  sequence   = 2;
+        SchemaFilter    schema     = 3;
+    }
+}
+
+message EventTypeFilter {
+    string event_type = 1;
+    int64  from_hlc   = 2;          // inclusive; 0 = unset = beginning
+    int64  to_hlc     = 3;          // inclusive; 0 = unset = end
+}
+
+message SequenceFilter {
+    int64 from_seq = 1;             // inclusive
+    int64 to_seq   = 2;             // inclusive; 0 = unset = end
+}
+
+message SchemaFilter {
+    bytes schema_hash = 1;          // 32 bytes; required
+    int64 from_hlc    = 2;
+    int64 to_hlc      = 3;
+}
+
+// -----------------------------------------------------------------------
+// Count RPCs (F-STORE-QUERY-ERGONOMICS)
+// -----------------------------------------------------------------------
+
+message CountByEventTypeRequest {
+    string producer_id = 1;
+    string event_type  = 2;
+    int64  from_hlc    = 3;
+    int64  to_hlc      = 4;
+}
+
+message CountBySequenceRequest {
+    string producer_id = 1;
+    int64  from_seq    = 2;
+    int64  to_seq      = 3;
+}
+
+message CountBySchemaRequest {
+    string producer_id = 1;
+    bytes  schema_hash = 2;
+    int64  from_hlc    = 3;
+    int64  to_hlc      = 4;
+}
+
+message CountResponse {
+    // Exact count of events matching the filter in v0.1.x.
+    int64 count = 1;
+
+    // Reserved for future RocksDB approximate-count optimisations
+    // (estimate-num-keys, approximateSize). Always false in v0.1.x.
+    bool approximate = 2;
 }
