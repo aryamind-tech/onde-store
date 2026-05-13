@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+// Onde — query-facing wire protocol (F-STORE-QUERY-1).
+//
+// Exposes the in-process QueryBuilder (D45.4) as three unary gRPC RPCs:
+// QueryByEventType, QueryBySequence, QueryBySchema. Each returns a page
+// of 32-byte primary-event hashes plus an opaque cursor for continuation.
+//
+// Wire characteristics:
+//   * Hash-only responses (32 bytes per match). Clients fetch full events
+//     via the existing Pull RPC on OndeNodeService.
+//   * Cursor-based pagination (opaque to clients, 1-byte version prefix
+//     server-side for forward compat).
+//   * Primary-only routing in v0.1.x. Backups reject with UNAVAILABLE
+//     ("query the primary"). F-STORE-QUERY-3 may relax this in v0.2+.
+//
+// Backpressure: QueryThrottleHint mirrors AppendResponse.WriteThrottleHint
+// shape so SDK callers handle both consistently.
+
+package io.onde.proto.query;
+
+option java_package = "io.onde.proto.query";
+option java_multiple_files = true;
+option java_outer_classname = "OndeQueryProto";
+
+service OndeQueryService {
+    // Range scan over cf_type_time. Filters by event_type (exact match)
+    // and HLC interval [from_hlc, to_hlc] inclusive.
+    rpc QueryByEventType(QueryByEventTypeRequest) returns (QueryEventsResponse);
+
+    // Range scan over cf_seq. Filters by producer_seq interval
+    // [from_seq, to_seq] inclusive.
+    rpc QueryBySequence(QueryBySequenceRequest) returns (QueryEventsResponse);
+
+    // Range scan over cf_schema. Filters by schema_hash (exact match)
+    // and HLC interval [from_hlc, to_hlc] inclusive.
+    rpc QueryBySchema(QueryBySchemaRequest) returns (QueryEventsResponse);
+}
+
+message QueryByEventTypeRequest {
+    string producer_id = 1;       // routing identifier; primary serves
+    string event_type  = 2;       // UTF-8, <=256 bytes (matches IndexEntry)
+    int64  from_hlc    = 3;       // inclusive; 0 = unset = beginning
+    int64  to_hlc      = 4;       // inclusive; 0 = unset = end (Long.MAX_VALUE)
+    int32  page_size   = 5;       // default 100, max 1000
+    bytes  cursor      = 6;       // opaque continuation; empty = first page
+}
+
+message QueryBySequenceRequest {
+    string producer_id = 1;
+    int64  from_seq    = 2;       // inclusive
+    int64  to_seq      = 3;       // inclusive; 0 = unset = end
+    int32  page_size   = 4;
+    bytes  cursor      = 5;
+}
+
+message QueryBySchemaRequest {
+    string producer_id = 1;
+    bytes  schema_hash = 2;       // 32 bytes; required
+    int64  from_hlc    = 3;
+    int64  to_hlc      = 4;
+    int32  page_size   = 5;
+    bytes  cursor      = 6;
+}
+
+message QueryEventsResponse {
+    // 32-byte event hashes in natural index order. Client fetches full
+    // events via existing Pull RPC if it needs envelopes/payloads.
+    repeated bytes event_hashes = 1;
+
+    // Opaque continuation. Empty when there are no more pages.
+    // Server-side encoding: [1B version_tag][raw RocksDB key bytes].
+    // Clients MUST NOT decode or interpret this; treat as opaque.
+    bytes next_cursor = 2;
+
+    // Backpressure hint. Mirrors AppendResponse.WriteThrottleHint shape.
+    QueryThrottleHint throttle_hint = 3;
+
+    enum QueryThrottleHint {
+        NONE      = 0;
+        SLOW_DOWN = 1;
+        BACK_OFF  = 2;
+    }
+}

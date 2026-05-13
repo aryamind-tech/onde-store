@@ -220,6 +220,128 @@ public final class RocksDbIndex implements AutoCloseable {
         return scanRange(schemaCf, startKey, endKeyInclusive);
     }
 
+    // -------------------------------------------------------------------------
+    // Paginated scans (F-STORE-QUERY-1 / 09.31)
+    // -------------------------------------------------------------------------
+
+    /**
+     * One page of a paginated index scan. {@code hashes} carries up to {@code limit} event hashes
+     * in the order they appear in the underlying column family. {@code nextStartKey} is the raw
+     * RocksDB key at which the next page should resume — {@code null} when the scan is exhausted.
+     *
+     * <p>Callers handle {@code nextStartKey} as opaque bytes; the gRPC layer wraps it in a
+     * versioned cursor (see {@code OndeQueryServiceImpl.CursorCodec}).
+     */
+    public record Page(List<byte[]> hashes, byte[] nextStartKey) {
+        public Page {
+            Objects.requireNonNull(hashes, "hashes");
+            hashes = List.copyOf(hashes);
+        }
+    }
+
+    /**
+     * Paginated range scan over {@code cf_type_time}. {@code startKeyInclusive} resumes a previous
+     * scan: when non-null the iterator seeks to that key and includes it. {@code limit} caps the
+     * returned page; the iterator over-fetches by one to detect whether more pages exist (the
+     * over-fetched key becomes {@link Page#nextStartKey}).
+     */
+    public Page pageByEventType(
+            String eventType, long fromHlc, long toHlc, byte[] startKeyInclusive, int limit) {
+        ensureOpen();
+        Objects.requireNonNull(eventType, "eventType");
+        if (eventType.isEmpty()) {
+            throw new IllegalArgumentException("eventType must not be empty");
+        }
+        if (fromHlc > toHlc) {
+            throw new IllegalArgumentException("fromHlc > toHlc: " + fromHlc + " > " + toHlc);
+        }
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive: " + limit);
+        }
+        byte[] prefix = encodeTypeTimePrefix(eventType);
+        byte[] startKey =
+                startKeyInclusive != null
+                        ? startKeyInclusive
+                        : encodeTypeTimeKey(eventType, fromHlc, 0L);
+        byte[] endKey = encodeTypeTimeKey(eventType, toHlc, Long.MAX_VALUE);
+        return pageScan(typeTimeCf, prefix, startKey, endKey, limit);
+    }
+
+    /**
+     * Paginated range scan over {@code cf_seq}. Same {@code startKeyInclusive} semantics as
+     * {@link #pageByEventType(String, long, long, byte[], int)}.
+     */
+    public Page pageBySeq(long fromSeq, long toSeq, byte[] startKeyInclusive, int limit) {
+        ensureOpen();
+        if (fromSeq > toSeq) {
+            throw new IllegalArgumentException("fromSeq > toSeq: " + fromSeq + " > " + toSeq);
+        }
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive: " + limit);
+        }
+        byte[] startKey = startKeyInclusive != null ? startKeyInclusive : encodeSeqKey(fromSeq);
+        byte[] endKey = encodeSeqKey(toSeq);
+        return pageScan(seqCf, /* prefix */ null, startKey, endKey, limit);
+    }
+
+    /**
+     * Paginated range scan over {@code cf_schema}. Same {@code startKeyInclusive} semantics.
+     */
+    public Page pageBySchema(
+            byte[] schemaHash, long fromHlc, long toHlc, byte[] startKeyInclusive, int limit) {
+        ensureOpen();
+        Objects.requireNonNull(schemaHash, "schemaHash");
+        if (schemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
+        }
+        if (fromHlc > toHlc) {
+            throw new IllegalArgumentException("fromHlc > toHlc: " + fromHlc + " > " + toHlc);
+        }
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive: " + limit);
+        }
+        byte[] startKey =
+                startKeyInclusive != null ? startKeyInclusive : encodeSchemaKey(schemaHash, fromHlc);
+        byte[] endKey = encodeSchemaKey(schemaHash, toHlc);
+        // cf_schema keys are fixed-length 40 bytes and always start with the schema hash, so we
+        // pass the schema_hash as the prefix bound to keep the iterator from leaking into adjacent
+        // schemas if the caller resumes from a stale cursor.
+        byte[] prefix = Arrays.copyOf(schemaHash, EventHash.LENGTH);
+        return pageScan(schemaCf, prefix, startKey, endKey, limit);
+    }
+
+    /**
+     * Generic paginated scan helper. Returns up to {@code limit} hashes in [{@code startKey},
+     * {@code endKey}] inclusive, bounded by {@code prefix} (may be null). When more hashes exist
+     * beyond {@code limit} the over-fetched key becomes {@link Page#nextStartKey}.
+     */
+    private Page pageScan(
+            ColumnFamilyHandle cf, byte[] prefix, byte[] startKey, byte[] endKey, int limit) {
+        List<byte[]> out = new ArrayList<>(Math.min(limit, 256));
+        byte[] nextStartKey = null;
+        try (RocksIterator it = db.newIterator(cf, readOptions)) {
+            it.seek(startKey);
+            while (it.isValid()) {
+                byte[] key = it.key();
+                if (prefix != null && !startsWith(key, prefix)) {
+                    break;
+                }
+                if (Arrays.compareUnsigned(key, endKey) > 0) {
+                    break;
+                }
+                if (out.size() == limit) {
+                    // Over-fetch by one: the very next valid key is the cursor for the next page.
+                    nextStartKey = key;
+                    break;
+                }
+                out.add(it.value());
+                it.next();
+            }
+        }
+        return new Page(out, nextStartKey);
+    }
+
     /**
      * Drop every entry across all three CFs. Used by {@link IndexManager} during D45.5 rebuild
      * recovery — caller wipes the CFs then re-inserts via chain replay.
