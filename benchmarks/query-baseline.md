@@ -79,7 +79,7 @@ trade memory for throughput.
 ## Re-running
 
 ```bash
-cd /home/othman/projects/onde-store
+cd ~/projects/onde-store
 mvn -pl store-server test -Dtest=QueryBaselineMeasurementTest
 ```
 

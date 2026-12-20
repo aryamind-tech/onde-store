@@ -124,7 +124,7 @@ dedicated benchmark machine.
 ## How to re-run the in-JVM baseline
 
 ```bash
-cd /home/othman/projects/onde-store
+cd ~/projects/onde-store
 mvn -B -ntp -pl store-server \
     -Dtest=ThreeNodeClusterIntegrationTest#measureCoordinationThroughputAndLatency \
     test

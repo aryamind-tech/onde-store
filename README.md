@@ -1,3 +1,8 @@
+> ⚠️ **DECOMMISSIONED 2026-05-15.** Onde was retired as a product line; its
+> architectural ideas and byte-identity cross-implementation harness were
+> carried forward into [CarveTrace](https://github.com/aryamind-tech/carvetrace).
+> This repo is preserved read-only for git-archaeology. No new work.
+
 # Onde Store
 
 Native verifiable event store with strong guarantees: cryptographic chain integrity, sync
